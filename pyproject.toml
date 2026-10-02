@@ -1,0 +1,20 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "attendance-local"
+version = "0.2.0"
+description = "Local macOS attendance widget and reports"
+requires-python = ">=3.11"
+dependencies = [
+  "holidays>=0.80,<1",
+  "pyobjc-framework-Cocoa>=11,<13; sys_platform == 'darwin'",
+  "pyobjc-framework-quartz>=11,<13",
+]
+
+[project.scripts]
+attendance = "attendance_app.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["attendance_app"]
