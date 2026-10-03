@@ -39,7 +39,7 @@ HOLIDAY_NAMES = {
 DEFAULTS = {
     'working_weekdays': [0, 1, 2, 3, 4],
     'reminder_times': ['10:00', '15:00'],
-    '_leave_counts_as_working_day': True,
+    '_leave_counts_as_working_day': False,
     'ignored_holidays': ['washington_birthday', 'columbus', 'veterans'],
     'custom_dates': {},
 }
@@ -120,6 +120,14 @@ def database(directory=DATA):
                 if legacy.exists():
                     settings.update(json.loads(legacy.read_text()))
                 _write_settings(connection, settings)
+            # One-time migration: legacy No entries become unmarked; new widget
+            # No responses remain stored after this version has been installed.
+            settings = _read_settings(connection)
+            if settings.get('_calendar_model_version', 0) < 2:
+                connection.execute("DELETE FROM attendance WHERE status='not_in_office'")
+                settings['_leave_counts_as_working_day'] = False
+                settings['_calendar_model_version'] = 2
+                _write_settings(connection, settings)
         path.chmod(0o600)
         with connection:
             yield connection
@@ -154,6 +162,10 @@ def retention_start(today):
 
 def editable_start(today):
     return retention_start(today)
+
+
+def editable_end(today):
+    return shift_quarter(quarter_start(today), 1) - timedelta(days=1)
 
 
 @lru_cache(maxsize=8)
@@ -265,8 +277,10 @@ class Store:
         with self.connection() as connection:
             current = _read_settings(connection)
             for day in days:
-                if not editable_start(today) <= day <= today:
-                    raise ValueError(f'{day} is outside the retained five quarters or is in the future.')
+                if not editable_start(today) <= day <= editable_end(today):
+                    raise ValueError(f'{day} is outside the retained history and current quarter.')
+                if status == 'not_in_office' and day > today:
+                    raise ValueError('No is a reminder response for an elapsed date, not a future plan.')
                 if not working_day(day, current):
                     raise ValueError(f'{day} is a holiday or nonworking day. Use Custom dates to explicitly override it.')
             _save_attendance(connection, days, status, today)
@@ -278,14 +292,21 @@ class Store:
             _write_settings(connection, settings)
         # Historical facts remain; newly excluded dates stop contributing to reports.
 
+    def set_holiday_leave_policy(self, ignored, leave_counts_as_working):
+        with self.connection() as connection:
+            settings = _read_settings(connection)
+            settings['ignored_holidays'] = sorted(set(ignored))
+            settings['_leave_counts_as_working_day'] = leave_counts_as_working
+            _write_settings(connection, settings)
+
     def set_custom_date(self, day, working, note, status=None, today=None):
         today = today or date.today()
-        if not retention_start(today) <= day <= today:
-            raise ValueError('Custom date must be within retained history and no later than today.')
+        if not retention_start(today) <= day <= editable_end(today):
+            raise ValueError('Custom date must be within retained history or the current quarter.')
         if type(working) is not bool or not isinstance(note, str):
             raise ValueError('Choose working/nonworking and provide a text note.')
-        if working and status not in STATUSES:
-            raise ValueError('A custom working day requires Office, Leave, or Not in office.')
+        if working and status not in ('office', 'leave', 'unrecorded'):
+            raise ValueError('A custom working day requires Office, Leave, or Unmarked.')
         with self.connection() as connection:
             settings = _read_settings(connection)
             settings['custom_dates'][day.isoformat()] = {'working': working, 'note': note.strip()}
@@ -301,21 +322,31 @@ class Store:
             if not working_day(day, settings):
                 _save_attendance(connection, [day], 'unrecorded', date.today())
 
-    def report(self, start, end, settings, today=None):
+    def report(self, start, end, settings, today=None, projected=False):
         today = today or date.today()
-        attendance_end = min(end, today)
+        attendance_end = min(end, editable_end(today)) if projected else min(end, today)
         if start < retention_start(today):
             raise ValueError('This period is outside the retained five quarters.')
         records = self.records(start, attendance_end)
-        eligible = [day for day in days_between(start, end) if working_day(day, settings)]
+        calendar_settings = settings
+        if not projected:
+            # Future overrides are plans too: they do not change the actual
+            # full-period denominator until their dates arrive.
+            calendar_settings = {**settings, 'custom_dates': {
+                key: value for key, value in settings.get('custom_dates', {}).items()
+                if date.fromisoformat(key) <= today}}
+        eligible = [day for day in days_between(start, end) if working_day(day, calendar_settings)]
         if not settings['_leave_counts_as_working_day']:
             eligible = [day for day in eligible if records.get(day) != 'leave']
         office = sum(records.get(day) == 'office' for day in eligible)
         denominator = len(eligible)
         return {'start': start.isoformat(), 'end': end.isoformat(),
-                'has_data': any(working_day(day, settings) for day in records),
+                'has_data': any(working_day(day, calendar_settings) for day in records),
                 'office_days': office, 'working_days': denominator,
-                'average': 5 * office / denominator if denominator else None}
+                'average': 5 * office / denominator if denominator else None,
+                'percentage': 100 * office / denominator if denominator else None,
+                'projected': projected,
+                'has_future_working_days': any(day > today for day in eligible)}
 
     def summaries(self, settings, today=None):
         today = today or date.today()
@@ -326,6 +357,10 @@ class Store:
             'Current month': (month_start, next_month - timedelta(days=1)),
             'Current quarter': (current, shift_quarter(current, 1) - timedelta(days=1)),
             'Year progress': (date(today.year, 1, 1), date(today.year, 12, 31)),
-            'Last quarter': (shift_quarter(current, -1), current - timedelta(days=1)),
         }
+        if today.month == current.month:
+            periods['Last quarter'] = (shift_quarter(current, -1), current - timedelta(days=1))
+        else:
+            last_end = month_start - timedelta(days=1)
+            periods['Last month'] = (last_end.replace(day=1), last_end)
         return {name: self.report(start, end, settings, today) for name, (start, end) in periods.items()}

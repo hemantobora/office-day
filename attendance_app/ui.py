@@ -10,7 +10,7 @@ import AppKit as A
 import Quartz  # Register CoreGraphics and CALayer bindings.
 from Foundation import NSObject, NSTimer, NSAttributedString
 from PyObjCTools import AppHelper
-from .core import (DATA, Store, editable_start, holiday_name, load_settings,
+from .core import (DATA, Store, editable_start, editable_end, holiday_name, load_settings,
                    quarter_start, retention_start, save_settings, shift_quarter, working_day, holiday_options)
 
 
@@ -63,24 +63,33 @@ def hex_color(value):
 
 STATUS_COLORS = {
     'on_day_office': '#DCFCE7',
-    'on_day_no': '#FEE2E2',
     'later_office': '#DBEAFE',
-    'later_no': '#FEF3C7',
     'leave': '#CCFBF1',
+    'projected_office': '#FFEDD5',
+    'projected_leave': '#EDE9FE',
 }
 SELECTION_COLOR = '#6D28D9'
 
 
-def attendance_fill(day, status, updated_on):
+def attendance_fill(day, status, updated_on, today=None):
+    today = today or date.today()
     if status == 'leave':
-        return hex_color(STATUS_COLORS['leave'])
-    if status == 'office':
-        key = 'on_day_office' if updated_on == day else 'later_office'
+        key = 'projected_leave' if day > today else 'leave'
         return hex_color(STATUS_COLORS[key])
-    if status == 'not_in_office':
-        key = 'on_day_no' if updated_on == day else 'later_no'
+    if status == 'office':
+        if day > today:
+            key = 'projected_office'
+        else:
+            # An advance plan matures into an on-day record automatically.
+            key = 'on_day_office' if updated_on and updated_on <= day else 'later_office'
         return hex_color(STATUS_COLORS[key])
     return A.NSColor.controlBackgroundColor()
+
+
+def report_value(report):
+    if report['average'] is None:
+        return 'N/A'
+    return f"{report['average']:.2f} days/week ({report['percentage']:.1f}%)"
 
 
 def legend_item(view, title, x, y, fill=None, selected=False):
@@ -121,6 +130,7 @@ class Controller(NSObject):
             self.window = None
             self.panel = None
             self.timer = None
+            self.dashboard_timer = None
             self.demo = False
         return self
 
@@ -183,7 +193,7 @@ class Controller(NSObject):
             control.setToolTip_(hint)
             view.addSubview_(control)
         report = self.store.summaries(self.settings, self.today)['Current month']
-        avg = 'N/A' if report['average'] is None else f"{report['average']:.2f} days/week"
+        avg = report_value(report)
         caption = label('This month', 18, 5, 105, height=20, size=11)
         caption.setTextColor_(A.NSColor.secondaryLabelColor())
         view.addSubview_(caption)
@@ -254,6 +264,14 @@ class Controller(NSObject):
 
         A.NSApp().activateIgnoringOtherApps_(True)
         self.window.makeKeyAndOrderFront_(None)
+        if self.dashboard_timer is None:
+            self.dashboard_timer = NSTimer.scheduledTimerWithTimeInterval_target_selector_userInfo_repeats_(
+                30, self, 'refreshDashboard:', None, True)
+
+    def refreshDashboard_(self, timer):
+        if self.window is not None and date.today() != self.today:
+            self.batch_status = self.status_values[self.status_picker.indexOfSelectedItem()]
+            self.render_dashboard()
 
     @objc.python_method
     def render_dashboard(self):
@@ -264,7 +282,7 @@ class Controller(NSObject):
 
         self.selected_dates = {
             day for day in self.selected_dates
-            if editable_start(self.today) <= day <= self.today
+            if editable_start(self.today) <= day <= editable_end(self.today)
             and working_day(day, self.settings)
         }
         view = self.window.contentView()
@@ -273,7 +291,7 @@ class Controller(NSObject):
         view.addSubview_(label('My attendance', 24, 651, 420, 30, 24))
         columns = [
             ('Period', 24, 165),
-            ('Average / week', 195, 190),
+            ('Average / week · %', 195, 190),
             ('Office days', 415, 130),
             ('Working days', 570, 160),
         ]
@@ -293,7 +311,7 @@ class Controller(NSObject):
             avg = (
                 'N/A'
                 if report['average'] is None
-                else f"{report['average']:.2f}"
+                else f"{report['average']:.2f} ({report['percentage']:.1f}%)"
             )
 
             values = [
@@ -319,9 +337,13 @@ class Controller(NSObject):
         view.addSubview_(button('Show', 345, 493, 75, self, 'quarter:'))
         view.addSubview_(button('Settings', 633, 644, 100, self, 'settings:'))
         view.addSubview_(button('Guide', 565, 644, 75, self, 'guide:'))
-        view.addSubview_(button('‹', 24, 465, 48, self, 'previous:'))
+        previous = button('‹', 24, 465, 48, self, 'previous:')
+        previous.setEnabled_(shift_month(self.month, -1) >= retention_start(self.today))
+        view.addSubview_(previous)
         view.addSubview_(label(self.month.strftime('%B %Y'), 85, 470, 440, size=18))
-        view.addSubview_(button('›', 677, 465, 48, self, 'next:'))
+        following = button('›', 677, 465, 48, self, 'next:')
+        following.setEnabled_(shift_month(self.month, 1) <= editable_end(self.today).replace(day=1))
+        view.addSubview_(following)
         records = self.store.records(self.month, shift_month(self.month, 1) - timedelta(days=1))
         details = self.store.record_details(self.month, shift_month(self.month, 1) - timedelta(days=1))
         for col, name in enumerate(['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']):
@@ -329,6 +351,7 @@ class Controller(NSObject):
         weeks = calendar.Calendar(firstweekday=0).monthdatescalendar(
             self.month.year, self.month.month
         )
+        row_pitch = min(40, 155 // max(1, len(weeks) - 1))
         for row, week in enumerate(weeks):
             for col, day in enumerate(week):
                 if day.month != self.month.month:
@@ -337,7 +360,6 @@ class Controller(NSObject):
                 holiday = holiday_name(day, self.settings)
                 marker = {
                     'office': 'Office',
-                    'not_in_office': 'No',
                     'leave': 'Leave',
                 }.get(records.get(day), '—')
 
@@ -352,7 +374,7 @@ class Controller(NSObject):
                     text = f'{day.day} · {marker}'
 
                 enabled = (
-                    editable_start(self.today) <= day <= self.today
+                    editable_start(self.today) <= day <= editable_end(self.today)
                     and working_day(day, self.settings)
                 )
                 selected = enabled and day in self.selected_dates
@@ -360,12 +382,12 @@ class Controller(NSObject):
                 item = button(
                     text,
                     24 + col * 101,
-                    386 - row * 40,
+                    394 - row * row_pitch,
                     96,
                     self,
                     'select:',
                     day.toordinal(),
-                    37,
+                    row_pitch - 3,
                 )
                 item.setEnabled_(enabled)
                 item.setBordered_(False)
@@ -375,9 +397,9 @@ class Controller(NSObject):
                 layer.setCornerRadius_(8.0)
 
                 status = records.get(day)
-                has_status_fill = status in ('office', 'not_in_office', 'leave')
+                has_status_fill = status in ('office', 'leave')
 
-                background = attendance_fill(day, status, details.get(day, {}).get('updated_on'))
+                background = attendance_fill(day, status, details.get(day, {}).get('updated_on'), self.today)
 
                 if selected:
                     border = hex_color(SELECTION_COLOR)
@@ -429,44 +451,51 @@ class Controller(NSObject):
                 # Always add the date, whether editable or disabled.
                 view.addSubview_(item)
         month_end = shift_month(self.month, 1) - timedelta(days=1)
-        report = self.store.report(
-            self.month, month_end, self.settings, today=self.today
-        )
-        average = (
-            'N/A' if report['average'] is None
-            else f"{report['average']:.2f} days/week"
-        )
-        average_y = 386 - (len(weeks) - 1) * 40 - 25
-
-        month_summary = label(
-            f"{self.month:%B %Y}: {average}   ·   "
-            f"{report['office_days']} office / "
-            f"{report['working_days']} working days",
-            24, average_y, 710, height=17, size=12,
-        )
-        month_summary.setAlignment_(A.NSTextAlignmentCenter)
-        view.addSubview_(month_summary)        
+        report = self.store.report(self.month, month_end, self.settings, today=self.today)
+        summaries = [(f'{self.month:%B %Y} actual', report)]
+        projected_month = self.store.report(
+            self.month, month_end, self.settings, today=self.today, projected=True)
+        if projected_month['has_future_working_days']:
+            summaries.append((f'{self.month:%B %Y} projected', projected_month))
+        quarter = quarter_start(self.month)
+        projected_quarter = self.store.report(
+            quarter, shift_quarter(quarter, 1) - timedelta(days=1),
+            self.settings, today=self.today, projected=True)
+        if projected_quarter['has_future_working_days']:
+            summaries.append((f'Q{(quarter.month - 1)//3 + 1} {quarter.year} projected', projected_quarter))
+        summary_y = 394 - (len(weeks) - 1) * row_pitch - 25
+        for title, result in summaries:
+            summary = label(
+                f"{title}: {report_value(result)}   ·   "
+                f"{result['office_days']} office / {result['working_days']} working days",
+                24, summary_y, 710, height=17, size=12)
+            summary.setAlignment_(A.NSTextAlignmentCenter)
+            view.addSubview_(summary)
+            summary_y -= 21
         count = len(self.selected_dates)
-        legend_item(view, 'On-day · Office',    24, 143, STATUS_COLORS['on_day_office'])
-        legend_item(view, 'On-day · No office', 204, 143, STATUS_COLORS['on_day_no'])
-        legend_item(view, 'Leave',             384, 143, STATUS_COLORS['leave'])
-        legend_item(view, 'Unrecorded',        564, 143)
-
-        legend_item(view, 'Later · Office',     24, 121, STATUS_COLORS['later_office'])
-        legend_item(view, 'Later · No office',  204, 121, STATUS_COLORS['later_no'])
-        legend_item(view, 'Selected',          384, 121, selected=True)
-        view.addSubview_(
-            label(f'{count} day(s) selected · purple border indicates selection',
-                24, 94, 710)
-        )
+        legend_y = summary_y - 8
+        legend_item(view, 'Office',            24, legend_y, STATUS_COLORS['on_day_office'])
+        legend_item(view, 'Later office',     204, legend_y, STATUS_COLORS['later_office'])
+        legend_item(view, 'Leave',            384, legend_y, STATUS_COLORS['leave'])
+        legend_item(view, 'Unmarked',         564, legend_y)
+        legend_item(view, 'Planned office',   24, legend_y - 22, STATUS_COLORS['projected_office'])
+        legend_item(view, 'Planned leave',   204, legend_y - 22, STATUS_COLORS['projected_leave'])
+        legend_item(view, 'Selected',        384, legend_y - 22, selected=True)
+        view.addSubview_(label(f'{count} day(s) selected · purple border indicates selection',
+                              24, 94, 710))
 
         self.status_picker = A.NSPopUpButton.alloc().initWithFrame_pullsDown_(
             ((24, 59), (205, 32)), False
         )
-        self.status_picker.addItemsWithTitles_(
-            ['Office', 'Not in office', 'Leave', 'Unrecorded']
-        )
-        self.status_values = ['office', 'not_in_office', 'leave', 'unrecorded']
+        choices = [('Office', 'office'), ('Leave', 'leave')]
+        selection_records = (self.store.records(min(self.selected_dates), max(self.selected_dates))
+                             if self.selected_dates else {})
+        if any(selection_records.get(day) in ('office', 'leave') for day in self.selected_dates):
+            choices.append(('Unmark', 'unrecorded'))
+        self.status_picker.addItemsWithTitles_([title for title, _ in choices])
+        self.status_values = [value for _, value in choices]
+        if self.batch_status not in self.status_values:
+            self.batch_status = 'office' 
         self.status_picker.selectItemAtIndex_(
             self.status_values.index(self.batch_status)
         )
@@ -476,9 +505,9 @@ class Controller(NSObject):
         item = button('Save selected days', 242, 59, 170, self, 'save:')
         item.setEnabled_(count > 0)
         view.addSubview_(item)
-        view.addSubview_(label(f'Editable: {editable_start(self.today)} through {self.today}. Missing working days count as zero.', 24, 20, 710, size=11))
+        view.addSubview_(label(f'Editable: {editable_start(self.today)} through {editable_end(self.today)}. Unmarked working days count as zero.', 24, 20, 710, size=11))
         credit = label(
-            'Developed by: hemanto_bora@comcast.com',
+            'Developed by: hemantobora@gmail.com',
             420, 4, 313, height=16, size=10,
         )
         credit.setAlignment_(A.NSTextAlignmentRight)
@@ -508,7 +537,7 @@ class Controller(NSObject):
 
     def next_(self, sender):
         candidate = shift_month(self.month, 1)
-        if candidate <= date.today().replace(day=1):
+        if candidate <= editable_end(date.today()).replace(day=1):
             self.month = candidate
             self.render_dashboard()
 
@@ -541,7 +570,7 @@ class Controller(NSObject):
             elif report['average'] is None:
                 text = 'No eligible working days; average is not applicable.'
             else:
-                text = f"{report['average']:.2f} days/week\n{report['office_days']} office / {report['working_days']} working days\n{report['start']} through {report['end']}"
+                text = f"{report_value(report)}\n{report['office_days']} office / {report['working_days']} working days\n{report['start']} through {report['end']}"
             self.alert('Quarter average', text)
         except Exception as error:
             self.error(error)
@@ -551,7 +580,7 @@ class Controller(NSObject):
         alert.setIcon_(A.NSApp().applicationIconImage())
         alert.setMessageText_('Attendance settings')
         alert.setInformativeText_('Preferences are saved locally in SQLite.')
-        for title in ['Reminders', 'Holidays', 'Custom dates', 'Cancel']:
+        for title in ['Reminders', 'Holidays & Leaves', 'Custom dates', 'Cancel']:
             alert.addButtonWithTitle_(title)
         result = alert.runModal()
         if result == A.NSAlertFirstButtonReturn:
@@ -562,54 +591,40 @@ class Controller(NSObject):
             self.customDates_(None)
 
     def guide_(self, sender):
-        self.alert(
-            'Using Attendance',
-            'RECORD ATTENDANCE\n'
-            'Click dates to select them. Click again to deselect, '
-            'or press Escape to clear all selections. Choose a status '
-            'and click Save selected days.\n\n'
-
+        self.alert('Using Attendance',
+            'RECORD AND PLAN\n'
+            'Select dates, choose Office or Leave, and save. Marked dates can be '
+            'unmarked. Escape clears selection. Future dates are editable through '
+            'the end of the current quarter. Unmarked working days count as zero.\n\n'
             'COLORS\n'
-            'Green / red: Office / Not in office recorded on that date.\n'
-            'Light blue / yellow: Office / Not in office entered or '
-            'changed on a later date.\n'
-            'Turquoise: Leave. Purple border: selected date.\n\n'
-
+            'Green: Office recorded on or before its date. Light blue: later correction '
+            'or backfill. Turquoise: Leave. Peach / lavender: planned Office / Leave. '
+            'Plans become actual on their date. Purple border: selection.\n\n'
             'REPORTS\n'
-            'Average = office days ÷ (working days ÷ 5).\n'
-            'Current month, quarter and year use the full period’s '
-            'working days, with attendance recorded through today. '
-            'Missing working days count as zero.\n\n'
-
-            'EDITING AND HOLIDAYS\n'
-            'You can edit through today within the current quarter '
-            'and four previous quarters. Older records are removed '
-            'when the app next checks retention.\n'
-            'Settings → Holidays controls observed holidays. '
-            'Custom dates lets you override a date with a note '
-            'and working or nonworking status.\n\n'
-
-            'REMINDERS\n'
-            'Settings → Reminders → Save & enable schedules popups. '
-            'They appear on working days with no attendance recorded.\n'
-            'Yes / No records today. Not yet or dismiss leaves today '
-            'unrecorded for the next scheduled reminder.\n\n'
-
-            'YOUR DATA\n'
-            'Attendance and settings are stored locally in SQLite '
-            'and survive app and Mac restarts.'
-        )            
+            'Average = 5 × office days ÷ working days. Percentage = 100 × office '
+            'days ÷ working days. Actual results use attendance through today and '
+            'the full period denominator. Projections include future plans. '
+            'Unmarked future dates are not assumed to be Office.\n\n'
+            'HOLIDAYS & LEAVES\n'
+            'Included holidays are nonworking. The leave checkbox decides whether '
+            'leave counts as working; unchecked excludes it. Future leave and custom '
+            'calendar overrides change projected denominators until their dates arrive.\n\n'
+            'REMINDERS AND DATA\n'
+            'Yes records Office. No saves an answer and stops further reminders '
+            'that day, while appearing unmarked in the calendar. Not yet and dismiss '
+            'leave it unanswered. Settings and records stay locally in SQLite. '
+            'History is retained for the current quarter and four previous quarters.')
 
     def holidays_(self, sender):
         self.refresh_date()
         alert = A.NSAlert.alloc().init()
         alert.setIcon_(A.NSApp().applicationIconImage())
-        alert.setMessageText_('Observed holidays')
+        alert.setMessageText_('Holidays & Leaves')
         alert.setInformativeText_('Checked = nonworking holiday, including its observed date. Unchecked = use normal weekdays. Custom dates take precedence. Saved attendance is preserved; reports recalculate.')
         alert.addButtonWithTitle_('Save')
         alert.addButtonWithTitle_('Cancel')
         options = holiday_options(self.today.year)
-        height = len(options) * 27 + 10
+        height = len(options) * 27 + 94
         view = A.NSView.alloc().initWithFrame_(((0, 0), (440, height)))
         controls = []
         ignored = set(self.settings['ignored_holidays'])
@@ -620,13 +635,24 @@ class Controller(NSObject):
             control.setState_(A.NSControlStateValueOff if key in ignored else A.NSControlStateValueOn)
             view.addSubview_(control)
             controls.append((key, control))
+        separator = A.NSBox.alloc().initWithFrame_(((0, 72), (440, 1)))
+        separator.setBoxType_(A.NSBoxSeparator)
+        view.addSubview_(separator)
+        leaves = A.NSButton.alloc().initWithFrame_(((0, 40), (440, 25)))
+        leaves.setButtonType_(A.NSButtonTypeSwitch)
+        leaves.setTitle_('Your leaves count as working days')
+        leaves.setState_(A.NSControlStateValueOn if self.settings['_leave_counts_as_working_day']
+                         else A.NSControlStateValueOff)
+        view.addSubview_(leaves)
+        view.addSubview_(label('Unchecked: leave is excluded. Future leave affects projections only.',
+                              0, 10, 440, size=10))
         alert.setAccessoryView_(view)
         if alert.runModal() == A.NSAlertFirstButtonReturn:
             try:
                 visible_keys = {key for key, _ in options}
                 excluded = set(self.settings['ignored_holidays']) - visible_keys
                 excluded.update(key for key, control in controls if control.state() == A.NSControlStateValueOff)
-                self.store.set_ignored_holidays(excluded)
+                self.store.set_holiday_leave_policy(excluded, leaves.state() == A.NSControlStateValueOn)
                 self.render_dashboard()
             except Exception as error:
                 self.error(error)
@@ -636,7 +662,7 @@ class Controller(NSObject):
         alert = A.NSAlert.alloc().init()
         alert.setIcon_(A.NSApp().applicationIconImage())
         alert.setMessageText_('Custom date')
-        alert.setInformativeText_('Override a holiday or weekday with a note. Working choices save attendance. Nonworking removes that date’s attendance. Dates must be retained and no later than today.')
+        alert.setInformativeText_('Override a holiday or weekday with a note. Working choices save attendance. Nonworking removes that date’s attendance. Dates must be retained or within the current quarter.')
         for title in ['Save', 'Cancel', 'Remove override']:
             alert.addButtonWithTitle_(title)
         view = A.NSView.alloc().initWithFrame_(((0, 0), (440, 240)))
@@ -649,7 +675,7 @@ class Controller(NSObject):
         view.addSubview_(saved)
         view.addSubview_(label('Date', 0, 160, 90))
         date_field = A.NSTextField.alloc().initWithFrame_(((100, 157), (330, 26)))
-        chosen = min(self.today, max(retention_start(self.today), self.selected))
+        chosen = min(editable_end(self.today), max(retention_start(self.today), self.selected))
         if self.selected_dates:
             chosen = sorted(self.selected_dates)[0]
         date_field.setStringValue_(chosen.isoformat())
@@ -659,7 +685,7 @@ class Controller(NSObject):
         view.addSubview_(note)
         view.addSubview_(label('Treat as', 0, 75, 90))
         kind = A.NSPopUpButton.alloc().initWithFrame_pullsDown_(((100, 69), (330, 32)), False)
-        kind.addItemsWithTitles_(['Working · Office', 'Working · Leave', 'Working · Not in office', 'Nonworking'])
+        kind.addItemsWithTitles_(['Working · Office', 'Working · Leave', 'Working · Unmarked', 'Nonworking'])
         view.addSubview_(kind)
         view.addSubview_(label('Removing an override restores normal calendar rules.', 0, 20, 440, size=11))
         self.custom_fields = (date_field, note, kind)
@@ -672,7 +698,7 @@ class Controller(NSObject):
             day = date.fromisoformat(date_field.stringValue().strip())
             if result == A.NSAlertFirstButtonReturn:
                 index = kind.indexOfSelectedItem()
-                status = ['office', 'leave', 'not_in_office', None][index]
+                status = ['office', 'leave', 'unrecorded', None][index]
                 self.store.set_custom_date(day, index != 3, note.stringValue(), status)
             elif result == A.NSAlertThirdButtonReturn:
                 if day.isoformat() not in self.settings['custom_dates']:
@@ -709,8 +735,8 @@ class Controller(NSObject):
         if override and not override['working']:
             kind.selectItemAtIndex_(3)
         else:
-            status = self.store.status(day) or 'office'
-            kind.selectItemAtIndex_(['office', 'leave', 'not_in_office'].index(status))
+            status = self.store.status(day)
+            kind.selectItemAtIndex_({'office': 0, 'leave': 1}.get(status, 2))
 
     def reminders_(self, sender):
         self.refresh_date()
