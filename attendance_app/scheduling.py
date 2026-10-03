@@ -1,4 +1,4 @@
-"""Generate/install a per-user LaunchAgent using this virtual environment."""
+"""Schedule either the standalone app or the source Python command."""
 import os
 from pathlib import Path
 import plistlib
@@ -10,11 +10,17 @@ from .core import DATA, load_settings
 LABEL = 'com.local.attendance.reminder'
 
 
+def reminder_command(python=None):
+    executable = str(python or Path(sys.executable).absolute())
+    if getattr(sys, 'frozen', False):
+        return [executable, 'remind']
+    return [executable, '-m', 'attendance_app', 'remind']
+
+
 def make_plist(settings, python=None):
-    return {
+    result = {
         'Label': LABEL,
-        'ProgramArguments': [str(python or Path(sys.executable).absolute()),
-                             '-m', 'attendance_app', 'remind'],
+        'ProgramArguments': reminder_command(python),
         'StartCalendarInterval': [
             {'Weekday': (day + 1) % 7, 'Hour': int(time[:2]), 'Minute': int(time[3:])}
             for day in sorted(set(settings['working_weekdays']))
@@ -24,12 +30,17 @@ def make_plist(settings, python=None):
         'StandardOutPath': str(DATA / 'reminder.log'),
         'StandardErrorPath': str(DATA / 'error.log'),
     }
+    if getattr(sys, 'frozen', False):
+        result['AssociatedBundleIdentifiers'] = ['com.local.attendance']
+    return result
 
 
 def install():
     if sys.platform != 'darwin':
         raise RuntimeError('Reminder installation requires macOS.')
     settings = load_settings()
+    if getattr(sys, 'frozen', False) and '/Volumes/' in str(Path(sys.executable).absolute()):
+        raise RuntimeError('Copy Attendance.app to Applications and launch it there before enabling reminders.')
     folder = Path.home() / 'Library' / 'LaunchAgents'
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / (LABEL + '.plist')

@@ -30,7 +30,10 @@ def main():
             folder.mkdir(parents=True, exist_ok=True)
             path = folder / 'attendance'
             python = str(Path(sys.executable).absolute())
-            path.write_text('#!/bin/sh\nexec ' + shlex.quote(python) + ' -m attendance_app "$@"\n')
+            invocation = shlex.quote(python)
+            if not getattr(sys, 'frozen', False):
+                invocation += ' -m attendance_app'
+            path.write_text('#!/bin/sh\nexec ' + invocation + ' "$@"\n')
             path.chmod(0o700)
             print(f'Installed {path}\nAdd ~/.local/bin to PATH if it is not already present.')
         elif args.command == 'install-reminders':
@@ -41,7 +44,7 @@ def main():
             uninstall()
             print('Reminders disabled; attendance data retained.')
         elif args.command == 'paths':
-            print(f'Database: {DATA / "attendance.sqlite3"}\nSettings: {DATA / "settings.json"}')
+            print(f'Database and settings: {DATA / "attendance.sqlite3"}')
         elif args.command == 'report':
             today = date.today()
             store, settings = Store(), load_settings()

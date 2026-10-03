@@ -38,7 +38,7 @@ HOLIDAY_NAMES = {
 }
 DEFAULTS = {
     'working_weekdays': [0, 1, 2, 3, 4],
-    'reminder_times': ['11:00', '15:00'],
+    'reminder_times': ['10:00', '15:00'],
     '_leave_counts_as_working_day': True,
     'ignored_holidays': ['washington_birthday', 'columbus', 'veterans'],
     'custom_dates': {},

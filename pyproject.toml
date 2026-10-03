@@ -22,5 +22,6 @@ packages = ["attendance_app"]
 [dependency-groups]
 dev = [
     "py2app>=0.28.10",
+    "pyinstaller>=6.17,<7",
     "setuptools>=84.0.0",
 ]

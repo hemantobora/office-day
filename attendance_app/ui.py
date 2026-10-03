@@ -326,11 +326,10 @@ class Controller(NSObject):
         details = self.store.record_details(self.month, shift_month(self.month, 1) - timedelta(days=1))
         for col, name in enumerate(['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']):
             view.addSubview_(label(name, 29 + col * 101, 437, 92))
-        for row, week in enumerate(
-            calendar.Calendar(firstweekday=0).monthdatescalendar(
-                self.month.year, self.month.month
-            )
-        ):
+        weeks = calendar.Calendar(firstweekday=0).monthdatescalendar(
+            self.month.year, self.month.month
+        )
+        for row, week in enumerate(weeks):
             for col, day in enumerate(week):
                 if day.month != self.month.month:
                     continue
@@ -361,12 +360,12 @@ class Controller(NSObject):
                 item = button(
                     text,
                     24 + col * 101,
-                    382 - row * 43,
+                    386 - row * 40,
                     96,
                     self,
                     'select:',
                     day.toordinal(),
-                    39,
+                    37,
                 )
                 item.setEnabled_(enabled)
                 item.setBordered_(False)
@@ -429,6 +428,24 @@ class Controller(NSObject):
 
                 # Always add the date, whether editable or disabled.
                 view.addSubview_(item)
+        month_end = shift_month(self.month, 1) - timedelta(days=1)
+        report = self.store.report(
+            self.month, month_end, self.settings, today=self.today
+        )
+        average = (
+            'N/A' if report['average'] is None
+            else f"{report['average']:.2f} days/week"
+        )
+        average_y = 386 - (len(weeks) - 1) * 40 - 25
+
+        month_summary = label(
+            f"{self.month:%B %Y}: {average}   ·   "
+            f"{report['office_days']} office / "
+            f"{report['working_days']} working days",
+            24, average_y, 710, height=17, size=12,
+        )
+        month_summary.setAlignment_(A.NSTextAlignmentCenter)
+        view.addSubview_(month_summary)        
         count = len(self.selected_dates)
         legend_item(view, 'On-day · Office',    24, 143, STATUS_COLORS['on_day_office'])
         legend_item(view, 'On-day · No office', 204, 143, STATUS_COLORS['on_day_no'])
@@ -735,6 +752,10 @@ class Controller(NSObject):
     def error(self, error):
         self.alert('Attendance', str(error))
 
+    def applicationShouldHandleReopen_hasVisibleWindows_(self, application, visible):
+        self.show_dashboard()
+        return True
+
     def windowWillClose_(self, notification):
         A.NSApp().terminate_(None)
 
@@ -816,6 +837,7 @@ def run(mode='dashboard'):
                 else A.NSApplicationActivationPolicyAccessory
             )
             controller = Controller.alloc().init()
+            app.setDelegate_(controller)
             if mode != 'dashboard' and mode != 'preview' and (not working_day(date.today(), controller.settings) or controller.store.status(date.today())):
                 return
             threading.Thread(target=controller.listen, args=(server,), daemon=True).start()
