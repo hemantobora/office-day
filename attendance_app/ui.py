@@ -318,7 +318,7 @@ class Controller(NSObject):
         view.addSubview_(self.quarters)
         view.addSubview_(button('Show', 345, 493, 75, self, 'quarter:'))
         view.addSubview_(button('Settings', 633, 644, 100, self, 'settings:'))
-        view.addSubview_(button('Guide', 550, 644, 75, self, 'guide:'))
+        view.addSubview_(button('Guide', 565, 644, 75, self, 'guide:'))
         view.addSubview_(button('‹', 24, 465, 48, self, 'previous:'))
         view.addSubview_(label(self.month.strftime('%B %Y'), 85, 470, 440, size=18))
         view.addSubview_(button('›', 677, 465, 48, self, 'next:'))
@@ -477,6 +477,13 @@ class Controller(NSObject):
         item.setEnabled_(count > 0)
         view.addSubview_(item)
         view.addSubview_(label(f'Editable: {editable_start(self.today)} through {self.today}. Missing working days count as zero.', 24, 20, 710, size=11))
+        credit = label(
+            'Developed by: hemanto_bora@comcast.com',
+            420, 4, 313, height=16, size=10,
+        )
+        credit.setAlignment_(A.NSTextAlignmentRight)
+        credit.setTextColor_(A.NSColor.secondaryLabelColor())
+        view.addSubview_(credit)
 
     def select_(self, sender):
         day = date.fromordinal(sender.tag())
