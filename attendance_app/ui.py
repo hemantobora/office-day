@@ -6,12 +6,12 @@ import socket
 import threading
 import time
 import objc
-import Quartz
 import AppKit as A
+import Quartz  # Register CoreGraphics and CALayer bindings.
 from Foundation import NSObject, NSTimer, NSAttributedString
 from PyObjCTools import AppHelper
 from .core import (DATA, Store, editable_start, holiday_name, load_settings,
-                   quarter_start, retention_start, save_settings, shift_quarter, working_day)
+                   quarter_start, retention_start, save_settings, shift_quarter, working_day, holiday_options)
 
 
 def label(text, x, y, width, height=24, size=13):
@@ -231,6 +231,8 @@ class Controller(NSObject):
 
     @objc.python_method
     def show_dashboard(self):
+        app = A.NSApplication.sharedApplication()
+        app.setActivationPolicy_(A.NSApplicationActivationPolicyRegular)
         self.refresh_date()
         if self.panel:
             self.panel.orderOut_(None)
@@ -245,8 +247,13 @@ class Controller(NSObject):
             self.window.setDelegate_(self)
             self.window.center()
         self.render_dashboard()
-        self.window.makeKeyAndOrderFront_(None)
+        self.window.setHidesOnDeactivate_(False)
+
+        if self.window.isMiniaturized():
+            self.window.deminiaturize_(None)
+
         A.NSApp().activateIgnoringOtherApps_(True)
+        self.window.makeKeyAndOrderFront_(None)
 
     @objc.python_method
     def render_dashboard(self):
@@ -311,6 +318,7 @@ class Controller(NSObject):
         view.addSubview_(self.quarters)
         view.addSubview_(button('Show', 345, 493, 75, self, 'quarter:'))
         view.addSubview_(button('Settings', 633, 644, 100, self, 'settings:'))
+        view.addSubview_(button('Guide', 550, 644, 75, self, 'guide:'))
         view.addSubview_(button('‹', 24, 465, 48, self, 'previous:'))
         view.addSubview_(label(self.month.strftime('%B %Y'), 85, 470, 440, size=18))
         view.addSubview_(button('›', 677, 465, 48, self, 'next:'))
@@ -327,14 +335,17 @@ class Controller(NSObject):
                 if day.month != self.month.month:
                     continue
 
-                holiday = holiday_name(day)
+                holiday = holiday_name(day, self.settings)
                 marker = {
                     'office': 'Office',
                     'not_in_office': 'No',
                     'leave': 'Leave',
                 }.get(records.get(day), '—')
 
-                if holiday:
+                override = self.settings.get('custom_dates', {}).get(day.isoformat())
+                if override and not override['working']:
+                    text = f"{day.day}\n{override.get('note') or 'Nonworking'}"
+                elif holiday and not override:
                     text = f'{day.day}\n{holiday}'
                 elif not working_day(day, self.settings):
                     text = str(day.day)
@@ -394,8 +405,9 @@ class Controller(NSObject):
                     )
                 )
 
-                item.cell().setWraps_(bool(holiday))
-                if holiday:
+                multiline = '\n' in text
+                item.cell().setWraps_(multiline)
+                if multiline:
                     item.cell().setLineBreakMode_(
                         A.NSLineBreakByWordWrapping
                     )
@@ -406,11 +418,14 @@ class Controller(NSObject):
                         {
                             A.NSForegroundColorAttributeName: foreground,
                             A.NSFontAttributeName: A.NSFont.systemFontOfSize_(
-                                10 if holiday else 12
+                                10 if multiline else 12
                             ),
                         },
                     )
                 )
+
+                if override and override.get('note'):
+                    item.setToolTip_(override['note'])
 
                 # Always add the date, whether editable or disabled.
                 view.addSubview_(item)
@@ -508,8 +523,175 @@ class Controller(NSObject):
             self.error(error)
 
     def settings_(self, sender):
+        alert = A.NSAlert.alloc().init()
+        alert.setIcon_(A.NSApp().applicationIconImage())
+        alert.setMessageText_('Attendance settings')
+        alert.setInformativeText_('Preferences are saved locally in SQLite.')
+        for title in ['Reminders', 'Holidays', 'Custom dates', 'Cancel']:
+            alert.addButtonWithTitle_(title)
+        result = alert.runModal()
+        if result == A.NSAlertFirstButtonReturn:
+            self.reminders_(None)
+        elif result == A.NSAlertSecondButtonReturn:
+            self.holidays_(None)
+        elif result == A.NSAlertThirdButtonReturn:
+            self.customDates_(None)
+
+    def guide_(self, sender):
+        self.alert(
+            'Using Attendance',
+            'RECORD ATTENDANCE\n'
+            'Click dates to select them. Click again to deselect, '
+            'or press Escape to clear all selections. Choose a status '
+            'and click Save selected days.\n\n'
+
+            'COLORS\n'
+            'Green / red: Office / Not in office recorded on that date.\n'
+            'Light blue / yellow: Office / Not in office entered or '
+            'changed on a later date.\n'
+            'Turquoise: Leave. Purple border: selected date.\n\n'
+
+            'REPORTS\n'
+            'Average = office days ÷ (working days ÷ 5).\n'
+            'Current month, quarter and year use the full period’s '
+            'working days, with attendance recorded through today. '
+            'Missing working days count as zero.\n\n'
+
+            'EDITING AND HOLIDAYS\n'
+            'You can edit through today within the current quarter '
+            'and four previous quarters. Older records are removed '
+            'when the app next checks retention.\n'
+            'Settings → Holidays controls observed holidays. '
+            'Custom dates lets you override a date with a note '
+            'and working or nonworking status.\n\n'
+
+            'REMINDERS\n'
+            'Settings → Reminders → Save & enable schedules popups. '
+            'They appear on working days with no attendance recorded.\n'
+            'Yes / No records today. Not yet or dismiss leaves today '
+            'unrecorded for the next scheduled reminder.\n\n'
+
+            'YOUR DATA\n'
+            'Attendance and settings are stored locally in SQLite '
+            'and survive app and Mac restarts.'
+        )            
+
+    def holidays_(self, sender):
         self.refresh_date()
         alert = A.NSAlert.alloc().init()
+        alert.setIcon_(A.NSApp().applicationIconImage())
+        alert.setMessageText_('Observed holidays')
+        alert.setInformativeText_('Checked = nonworking holiday, including its observed date. Unchecked = use normal weekdays. Custom dates take precedence. Saved attendance is preserved; reports recalculate.')
+        alert.addButtonWithTitle_('Save')
+        alert.addButtonWithTitle_('Cancel')
+        options = holiday_options(self.today.year)
+        height = len(options) * 27 + 10
+        view = A.NSView.alloc().initWithFrame_(((0, 0), (440, height)))
+        controls = []
+        ignored = set(self.settings['ignored_holidays'])
+        for index, (key, name) in enumerate(options):
+            control = A.NSButton.alloc().initWithFrame_(((0, height - 30 - index * 27), (440, 25)))
+            control.setButtonType_(A.NSButtonTypeSwitch)
+            control.setTitle_(name)
+            control.setState_(A.NSControlStateValueOff if key in ignored else A.NSControlStateValueOn)
+            view.addSubview_(control)
+            controls.append((key, control))
+        alert.setAccessoryView_(view)
+        if alert.runModal() == A.NSAlertFirstButtonReturn:
+            try:
+                visible_keys = {key for key, _ in options}
+                excluded = set(self.settings['ignored_holidays']) - visible_keys
+                excluded.update(key for key, control in controls if control.state() == A.NSControlStateValueOff)
+                self.store.set_ignored_holidays(excluded)
+                self.render_dashboard()
+            except Exception as error:
+                self.error(error)
+
+    def customDates_(self, sender):
+        self.refresh_date()
+        alert = A.NSAlert.alloc().init()
+        alert.setIcon_(A.NSApp().applicationIconImage())
+        alert.setMessageText_('Custom date')
+        alert.setInformativeText_('Override a holiday or weekday with a note. Working choices save attendance. Nonworking removes that date’s attendance. Dates must be retained and no later than today.')
+        for title in ['Save', 'Cancel', 'Remove override']:
+            alert.addButtonWithTitle_(title)
+        view = A.NSView.alloc().initWithFrame_(((0, 0), (440, 240)))
+        view.addSubview_(label('Existing', 0, 204, 90))
+        saved = A.NSPopUpButton.alloc().initWithFrame_pullsDown_(((100, 198), (330, 32)), False)
+        self.custom_keys = sorted(self.settings['custom_dates'])
+        saved.addItemsWithTitles_(['New / selected date'] + self.custom_keys)
+        saved.setTarget_(self)
+        saved.setAction_('customPick:')
+        view.addSubview_(saved)
+        view.addSubview_(label('Date', 0, 160, 90))
+        date_field = A.NSTextField.alloc().initWithFrame_(((100, 157), (330, 26)))
+        chosen = min(self.today, max(retention_start(self.today), self.selected))
+        if self.selected_dates:
+            chosen = sorted(self.selected_dates)[0]
+        date_field.setStringValue_(chosen.isoformat())
+        view.addSubview_(date_field)
+        view.addSubview_(label('Note', 0, 117, 90))
+        note = A.NSTextField.alloc().initWithFrame_(((100, 114), (330, 26)))
+        view.addSubview_(note)
+        view.addSubview_(label('Treat as', 0, 75, 90))
+        kind = A.NSPopUpButton.alloc().initWithFrame_pullsDown_(((100, 69), (330, 32)), False)
+        kind.addItemsWithTitles_(['Working · Office', 'Working · Leave', 'Working · Not in office', 'Nonworking'])
+        view.addSubview_(kind)
+        view.addSubview_(label('Removing an override restores normal calendar rules.', 0, 20, 440, size=11))
+        self.custom_fields = (date_field, note, kind)
+        self.fill_custom(chosen)
+        alert.setAccessoryView_(view)
+        result = alert.runModal()
+        if result == A.NSAlertSecondButtonReturn:
+            return
+        try:
+            day = date.fromisoformat(date_field.stringValue().strip())
+            if result == A.NSAlertFirstButtonReturn:
+                index = kind.indexOfSelectedItem()
+                status = ['office', 'leave', 'not_in_office', None][index]
+                self.store.set_custom_date(day, index != 3, note.stringValue(), status)
+            elif result == A.NSAlertThirdButtonReturn:
+                if day.isoformat() not in self.settings['custom_dates']:
+                    raise ValueError('There is no override for this date.')
+                restored = {**self.settings, 'custom_dates': dict(self.settings['custom_dates'])}
+                restored['custom_dates'].pop(day.isoformat())
+                is_working = working_day(day, restored)
+                confirm = A.NSAlert.alloc().init()
+                confirm.setIcon_(A.NSApp().applicationIconImage())
+                confirm.setMessageText_('Remove custom override?')
+                confirm.setInformativeText_(f"{day} will become {'a working day; existing attendance stays' if is_working else 'nonworking; its attendance will be removed'}. Note will be removed.")
+                confirm.addButtonWithTitle_('Remove')
+                confirm.addButtonWithTitle_('Cancel')
+                if confirm.runModal() != A.NSAlertFirstButtonReturn:
+                    return
+                self.store.remove_custom_date(day)
+            self.render_dashboard()
+        except Exception as error:
+            self.error(error)
+
+    def customPick_(self, sender):
+        index = sender.indexOfSelectedItem()
+        if index:
+            self.fill_custom(date.fromisoformat(self.custom_keys[index - 1]))
+        else:
+            self.fill_custom(self.today)
+
+    @objc.python_method
+    def fill_custom(self, day):
+        date_field, note, kind = self.custom_fields
+        date_field.setStringValue_(day.isoformat())
+        override = self.settings['custom_dates'].get(day.isoformat())
+        note.setStringValue_(override.get('note', '') if override else '')
+        if override and not override['working']:
+            kind.selectItemAtIndex_(3)
+        else:
+            status = self.store.status(day) or 'office'
+            kind.selectItemAtIndex_(['office', 'leave', 'not_in_office'].index(status))
+
+    def reminders_(self, sender):
+        self.refresh_date()
+        alert = A.NSAlert.alloc().init()
+        alert.setIcon_(A.NSApp().applicationIconImage())
         alert.setMessageText_('Reminder settings')
         alert.setInformativeText_('Times follow Mac’s clock. Weekdays: 0=Mon … 6=Sun. Save installs or updates reminders.')
         for title in ['Save & enable', 'Cancel', 'Disable reminders']:
@@ -543,6 +725,7 @@ class Controller(NSObject):
     @objc.python_method
     def alert(self, title, message):
         alert = A.NSAlert.alloc().init()
+        alert.setIcon_(A.NSApp().applicationIconImage())
         alert.setMessageText_(title)
         alert.setInformativeText_(str(message))
         alert.addButtonWithTitle_('OK')
@@ -603,7 +786,35 @@ def run(mode='dashboard'):
             socket_path.chmod(0o600)
             server.listen(4)
             app = A.NSApplication.sharedApplication()
-            app.setActivationPolicy_(A.NSApplicationActivationPolicyAccessory)
+            symbol = A.NSImage.imageWithSystemSymbolName_accessibilityDescription_(
+                'building.2.fill', 'Attendance'
+            )
+
+            if symbol is not None:
+                icon = A.NSImage.alloc().initWithSize_((256, 256))
+                icon.lockFocus()
+                try:
+                    symbol.drawInRect_fromRect_operation_fraction_(
+                        ((28, 28), (200, 200)),
+                        ((0, 0), (0, 0)),
+                        A.NSCompositingOperationSourceOver,
+                        1.0,
+                    )
+                    A.NSColor.systemBlueColor().setFill()
+                    A.NSRectFillUsingOperation(
+                        ((0, 0), (256, 256)),
+                        A.NSCompositingOperationSourceIn,
+                    )
+                finally:
+                    icon.unlockFocus()
+
+                app.setApplicationIconImage_(icon)
+                app.dockTile().display()
+            app.setActivationPolicy_(
+                A.NSApplicationActivationPolicyRegular
+                if mode == 'dashboard'
+                else A.NSApplicationActivationPolicyAccessory
+            )
             controller = Controller.alloc().init()
             if mode != 'dashboard' and mode != 'preview' and (not working_day(date.today(), controller.settings) or controller.store.status(date.today())):
                 return

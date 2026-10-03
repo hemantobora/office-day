@@ -1,18 +1,47 @@
-"""One SQLite table; all dates follow the Mac's local calendar."""
+"""Local attendance and settings in SQLite; calendar dates follow the Mac."""
 from contextlib import contextmanager
 from datetime import date, timedelta
 from functools import lru_cache
 import json
+import re
 from pathlib import Path
 import sqlite3
 
 import holidays
 
 DATA = Path.home() / 'Library' / 'Application Support' / 'Attendance'
+HOLIDAY_OPTIONS = (
+    ('new_year', "New Year's Day"),
+    ('mlk', 'Martin Luther King Jr. Day'),
+    ('washington_birthday', "Washington's Birthday / Presidents' Day"),
+    ('memorial', 'Memorial Day'),
+    ('juneteenth', 'Juneteenth'),
+    ('independence', 'Independence Day'),
+    ('labor', 'Labor Day'),
+    ('columbus', 'Columbus Day'),
+    ('veterans', 'Veterans Day'),
+    ('thanksgiving', 'Thanksgiving Day'),
+    ('christmas', 'Christmas Day'),
+)
+HOLIDAY_NAMES = {
+    "New Year's Day": 'new_year',
+    'Martin Luther King Jr. Day': 'mlk',
+    "Washington's Birthday": 'washington_birthday',
+    'Memorial Day': 'memorial',
+    'Juneteenth National Independence Day': 'juneteenth',
+    'Independence Day': 'independence',
+    'Labor Day': 'labor',
+    'Columbus Day': 'columbus',
+    'Veterans Day': 'veterans',
+    'Thanksgiving Day': 'thanksgiving',
+    'Christmas Day': 'christmas',
+}
 DEFAULTS = {
     'working_weekdays': [0, 1, 2, 3, 4],
-    'reminder_times': ['09:30', '13:00', '16:30'],
+    'reminder_times': ['11:00', '15:00'],
     '_leave_counts_as_working_day': True,
+    'ignored_holidays': ['washington_birthday', 'columbus', 'veterans'],
+    'custom_dates': {},
 }
 STATUSES = ('office', 'not_in_office', 'leave')
 
@@ -33,25 +62,81 @@ def validate_settings(settings):
             raise ValueError('Reminder time is outside the clock range.')
     if type(settings['_leave_counts_as_working_day']) is not bool:
         raise ValueError('Hidden leave policy must be true or false.')
+    ignored = settings['ignored_holidays']
+    known = {key for key, _ in HOLIDAY_OPTIONS}
+    if not isinstance(ignored, list) or any(not isinstance(key, str) or (key not in known and not key.startswith('library:')) for key in ignored):
+        raise ValueError('Ignored holidays must use the supported holiday identifiers.')
+    custom = settings['custom_dates']
+    if not isinstance(custom, dict):
+        raise ValueError('Custom dates must be a date-to-override mapping.')
+    for key, override in custom.items():
+        if date.fromisoformat(key).isoformat() != key:
+            raise ValueError('Custom dates must use YYYY-MM-DD.')
+        if not isinstance(override, dict) or type(override.get('working')) is not bool:
+            raise ValueError('Each custom date must declare whether it is a working day.')
+        if not isinstance(override.get('note', ''), str):
+            raise ValueError('Custom-date notes must be text.')
     return settings
 
 
-def load_settings(directory=DATA):
+def _defaults():
+    return json.loads(json.dumps(DEFAULTS))
+
+
+def _read_settings(connection):
+    settings = _defaults()
+    settings.update({key: json.loads(value) for key, value in connection.execute('SELECT key,value FROM settings')})
+    return validate_settings(settings)
+
+
+def _write_settings(connection, settings):
+    validate_settings(settings)
+    connection.executemany(
+        'INSERT INTO settings(key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value',
+        [(key, json.dumps(value)) for key, value in settings.items()],
+    )
+
+
+@contextmanager
+def database(directory=DATA):
+    directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True, mode=0o700)
-    path = directory / 'settings.json'
-    if not path.exists():
-        save_settings(DEFAULTS.copy(), directory)
-    return validate_settings({**DEFAULTS, **json.loads(path.read_text())})
+    path = directory / 'attendance.sqlite3'
+    connection = sqlite3.connect(path, timeout=10)
+    try:
+        with connection:
+            connection.execute('''CREATE TABLE IF NOT EXISTS attendance (
+                date TEXT PRIMARY KEY NOT NULL,
+                status TEXT NOT NULL CHECK(status IN ('office','not_in_office','leave')),
+                updated_on TEXT
+            )''')
+            columns = {row[1] for row in connection.execute('PRAGMA table_info(attendance)')}
+            if 'updated_on' not in columns:
+                connection.execute('ALTER TABLE attendance ADD COLUMN updated_on TEXT')
+            connection.execute('CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY NOT NULL,value TEXT NOT NULL)')
+            if not connection.execute('SELECT 1 FROM settings LIMIT 1').fetchone():
+                settings = _defaults()
+                legacy = directory / 'settings.json'
+                if legacy.exists():
+                    settings.update(json.loads(legacy.read_text()))
+                _write_settings(connection, settings)
+        path.chmod(0o600)
+        with connection:
+            yield connection
+    finally:
+        connection.close()
+
+
+def load_settings(directory=DATA):
+    with database(directory) as connection:
+        return _read_settings(connection)
 
 
 def save_settings(settings, directory=DATA):
-    validate_settings(settings)
-    directory.mkdir(parents=True, exist_ok=True, mode=0o700)
-    path = directory / 'settings.json'
-    temporary = path.with_suffix('.tmp')
-    temporary.write_text(json.dumps(settings, indent=2) + '\n')
-    temporary.chmod(0o600)
-    temporary.replace(path)
+    with database(directory) as connection:
+        current = _read_settings(connection)
+        current.update(settings)
+        _write_settings(connection, current)
 
 
 def quarter_start(day):
@@ -73,17 +158,44 @@ def editable_start(today):
 
 @lru_cache(maxsize=8)
 def federal_holidays(year):
-    # Adjacent years include Dec 31 observed for next year's Jan 1.
-    return holidays.US(years=[year - 1, year, year + 1], observed=True,
-                       categories=holidays.PUBLIC)
+    return holidays.US(years=[year - 1, year, year + 1], observed=True, categories=holidays.PUBLIC)
 
 
-def holiday_name(day):
-    return federal_holidays(day.year).get(day)
+def holiday_id(name):
+    return HOLIDAY_NAMES.get(name, 'library:' + re.sub(r'[^a-z0-9]+', '_', name.lower()).strip('_'))
+
+
+def holiday_options(year=None):
+    """Expose newly supported library holidays without hard-coding new choices."""
+    year = year or date.today().year
+    options = dict(HOLIDAY_OPTIONS)
+    for target in range(year - 2, year + 2):
+        for raw in federal_holidays(target).values():
+            for name in raw.split('; '):
+                base = name.removesuffix(' (observed)')
+                options.setdefault(holiday_id(base), base)
+    return list(options.items())
+
+
+def holiday_name(day, settings=None):
+    settings = settings if settings is not None else DEFAULTS
+    ignored = set(settings.get('ignored_holidays', DEFAULTS['ignored_holidays']))
+    raw = federal_holidays(day.year).get(day)
+    if not raw:
+        return None
+    names = []
+    for name in raw.split('; '):
+        base = name.removesuffix(' (observed)')
+        if holiday_id(base) not in ignored:
+            names.append(name)
+    return '; '.join(names) if names else None
 
 
 def working_day(day, settings):
-    return day.weekday() in settings['working_weekdays'] and not holiday_name(day)
+    override = settings.get('custom_dates', {}).get(day.isoformat())
+    if override is not None:
+        return override['working']
+    return day.weekday() in settings['working_weekdays'] and not holiday_name(day, settings)
 
 
 def days_between(start, end):
@@ -91,41 +203,40 @@ def days_between(start, end):
         yield start + timedelta(days=offset)
 
 
+def _save_attendance(connection, days, status, today):
+    if status == 'unrecorded':
+        connection.executemany('DELETE FROM attendance WHERE date=?', [(day.isoformat(),) for day in days])
+    else:
+        connection.executemany('''
+            INSERT INTO attendance(date,status,updated_on) VALUES (?,?,?)
+            ON CONFLICT(date) DO UPDATE SET status=excluded.status, updated_on=excluded.updated_on
+            WHERE attendance.status != excluded.status OR attendance.updated_on IS NULL
+        ''', [(day.isoformat(), status, today.isoformat()) for day in days])
+
+
 class Store:
     def __init__(self, directory=DATA, today=None):
         self.directory = Path(directory)
-        self.directory.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.path = self.directory / 'attendance.sqlite3'
-        with self.connection() as connection:
-            connection.execute('''CREATE TABLE IF NOT EXISTS attendance (
-                date TEXT PRIMARY KEY NOT NULL,
-                status TEXT NOT NULL CHECK(status IN ('office','not_in_office','leave')),
-                updated_on TEXT
-            )''')
-            columns = {row[1] for row in connection.execute('PRAGMA table_info(attendance)')}
-            if 'updated_on' not in columns:
-                # Old rows retain NULL: their original entry date is unknown.
-                connection.execute('ALTER TABLE attendance ADD COLUMN updated_on TEXT')
-        self.path.chmod(0o600)
         self.prune(today or date.today())
 
-    @contextmanager
     def connection(self):
-        connection = sqlite3.connect(self.path, timeout=10)
-        try:
-            with connection:
-                yield connection
-        finally:
-            connection.close()
+        return database(self.directory)
 
     def prune(self, today):
+        cutoff = retention_start(today).isoformat()
         with self.connection() as connection:
-            connection.execute('DELETE FROM attendance WHERE date < ?',
-                               (retention_start(today).isoformat(),))
+            connection.execute('DELETE FROM attendance WHERE date < ?', (cutoff,))
+            settings = _read_settings(connection)
+            custom = settings['custom_dates']
+            retained = {key: value for key, value in custom.items() if key >= cutoff}
+            if custom != retained:
+                settings['custom_dates'] = retained
+                _write_settings(connection, settings)
 
     def records(self, start, end):
         with self.connection() as connection:
-            rows = connection.execute('SELECT date, status FROM attendance WHERE date BETWEEN ? AND ? ORDER BY date',
+            rows = connection.execute('SELECT date,status FROM attendance WHERE date BETWEEN ? AND ? ORDER BY date',
                                       (start.isoformat(), end.isoformat())).fetchall()
         return {date.fromisoformat(day): status for day, status in rows}
 
@@ -133,19 +244,12 @@ class Store:
         return self.records(day, day).get(day)
 
     def record_details(self, start, end):
-        """UI metadata; records() continues returning plain statuses for reports."""
         with self.connection() as connection:
-            rows = connection.execute(
-                'SELECT date, status, updated_on FROM attendance WHERE date BETWEEN ? AND ? ORDER BY date',
-                (start.isoformat(), end.isoformat()),
-            ).fetchall()
-        return {
-            date.fromisoformat(day): {
-                'status': status,
-                'updated_on': date.fromisoformat(updated) if updated else None,
-            }
-            for day, status, updated in rows
-        }
+            rows = connection.execute('SELECT date,status,updated_on FROM attendance WHERE date BETWEEN ? AND ? ORDER BY date',
+                                      (start.isoformat(), end.isoformat())).fetchall()
+        return {date.fromisoformat(day): {'status': status,
+                'updated_on': date.fromisoformat(updated) if updated else None}
+                for day, status, updated in rows}
 
     def set(self, day, status, settings, today=None):
         self.set_many([day], status, settings, today)
@@ -153,43 +257,49 @@ class Store:
     def set_many(self, days, status, settings, today=None):
         today = today or date.today()
         days = sorted(set(days))
-
         if not days:
             raise ValueError('Select at least one day.')
-
         if status not in (*STATUSES, 'unrecorded'):
             raise ValueError('Unknown attendance status.')
-
-        # Validate the whole batch before writing anything.
-        for day in days:
-            if not editable_start(today) <= day <= today:
-                raise ValueError(
-                    f'{day} is outside the allowed editing window.'
-                )
-            if not working_day(day, settings):
-                raise ValueError(
-                    f'{day} is a holiday or nonworking day.'
-                )
-
-        # One transaction: all dates succeed or none do.
+        # Validate using current database preferences, not a stale window snapshot.
         with self.connection() as connection:
-            if status == 'unrecorded':
-                connection.executemany(
-                    'DELETE FROM attendance WHERE date = ?',
-                    [(day.isoformat(),) for day in days],
-                )
-            else:
-                connection.executemany(
-                    '''
-                    INSERT INTO attendance(date, status, updated_on) VALUES (?, ?, ?)
-                    ON CONFLICT(date)
-                    DO UPDATE SET status = excluded.status,
-                                  updated_on = excluded.updated_on
-                    WHERE attendance.status != excluded.status
-                       OR attendance.updated_on IS NULL
-                    ''',
-                    [(day.isoformat(), status, today.isoformat()) for day in days],
-                )                
+            current = _read_settings(connection)
+            for day in days:
+                if not editable_start(today) <= day <= today:
+                    raise ValueError(f'{day} is outside the retained five quarters or is in the future.')
+                if not working_day(day, current):
+                    raise ValueError(f'{day} is a holiday or nonworking day. Use Custom dates to explicitly override it.')
+            _save_attendance(connection, days, status, today)
+
+    def set_ignored_holidays(self, ignored):
+        with self.connection() as connection:
+            settings = _read_settings(connection)
+            settings['ignored_holidays'] = sorted(set(ignored))
+            _write_settings(connection, settings)
+        # Historical facts remain; newly excluded dates stop contributing to reports.
+
+    def set_custom_date(self, day, working, note, status=None, today=None):
+        today = today or date.today()
+        if not retention_start(today) <= day <= today:
+            raise ValueError('Custom date must be within retained history and no later than today.')
+        if type(working) is not bool or not isinstance(note, str):
+            raise ValueError('Choose working/nonworking and provide a text note.')
+        if working and status not in STATUSES:
+            raise ValueError('A custom working day requires Office, Leave, or Not in office.')
+        with self.connection() as connection:
+            settings = _read_settings(connection)
+            settings['custom_dates'][day.isoformat()] = {'working': working, 'note': note.strip()}
+            _write_settings(connection, settings)
+            _save_attendance(connection, [day], status if working else 'unrecorded', today)
+
+    def remove_custom_date(self, day):
+        with self.connection() as connection:
+            settings = _read_settings(connection)
+            if settings['custom_dates'].pop(day.isoformat(), None) is None:
+                return
+            _write_settings(connection, settings)
+            if not working_day(day, settings):
+                _save_attendance(connection, [day], 'unrecorded', date.today())
 
     def report(self, start, end, settings, today=None):
         today = today or date.today()
@@ -202,46 +312,20 @@ class Store:
             eligible = [day for day in eligible if records.get(day) != 'leave']
         office = sum(records.get(day) == 'office' for day in eligible)
         denominator = len(eligible)
-        return {
-            'start': start.isoformat(), 'end': end.isoformat(),
-            'has_data': any(working_day(day, settings) for day in records),
-            'office_days': office, 'working_days': denominator,
-            'average': 5 * office / denominator if denominator else None,
-        }
+        return {'start': start.isoformat(), 'end': end.isoformat(),
+                'has_data': any(working_day(day, settings) for day in records),
+                'office_days': office, 'working_days': denominator,
+                'average': 5 * office / denominator if denominator else None}
 
     def summaries(self, settings, today=None):
         today = today or date.today()
-
         month_start = today.replace(day=1)
-        next_month = (
-            date(today.year + 1, 1, 1)
-            if today.month == 12
-            else date(today.year, today.month + 1, 1)
-        )
-
-        current_quarter = quarter_start(today)
-        previous_quarter = shift_quarter(current_quarter, -1)
-
+        next_month = date(today.year + 1, 1, 1) if today.month == 12 else date(today.year, today.month + 1, 1)
+        current = quarter_start(today)
         periods = {
-            'Current month': (
-                month_start,
-                next_month - timedelta(days=1),
-            ),
-            'Current quarter': (
-                current_quarter,
-                shift_quarter(current_quarter, 1) - timedelta(days=1),
-            ),
-            'Year progress': (
-                date(today.year, 1, 1),
-                date(today.year, 12, 31),
-            ),
-            'Last quarter': (
-                previous_quarter,
-                current_quarter - timedelta(days=1),
-            ),
+            'Current month': (month_start, next_month - timedelta(days=1)),
+            'Current quarter': (current, shift_quarter(current, 1) - timedelta(days=1)),
+            'Year progress': (date(today.year, 1, 1), date(today.year, 12, 31)),
+            'Last quarter': (shift_quarter(current, -1), current - timedelta(days=1)),
         }
-
-        return {
-            name: self.report(start, end, settings, today)
-            for name, (start, end) in periods.items()
-        }
+        return {name: self.report(start, end, settings, today) for name, (start, end) in periods.items()}
