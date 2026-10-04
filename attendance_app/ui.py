@@ -331,7 +331,7 @@ class Controller(NSObject):
         separator = A.NSBox.alloc().initWithFrame_(((24, 531), (712, 1)))
         separator.setBoxType_(A.NSBoxSeparator)
         view.addSubview_(separator)
-        view.addSubview_(label('Quarter report', 24, 500, 140))
+        view.addSubview_(label('Quarter report', 24, 495, 140))
         self.quarters = A.NSPopUpButton.alloc().initWithFrame_pullsDown_(((157, 493), (180, 32)), False)
         self.quarter_dates = [shift_quarter(quarter_start(self.today), -n) for n in range(5)]
         self.quarters.addItemsWithTitles_([f"Q{(d.month - 1)//3 + 1} {d.year}" for d in self.quarter_dates])
@@ -342,15 +342,15 @@ class Controller(NSObject):
         previous = button('‹', 24, 465, 48, self, 'previous:')
         previous.setEnabled_(shift_month(self.month, -1) >= retention_start(self.today))
         view.addSubview_(previous)
-        view.addSubview_(label(self.month.strftime('%B %Y'), 85, 470, 440, size=18))
+        view.addSubview_(label(self.month.strftime('%B %Y'), 85, 468, 440, size=18))
         following = button('›', 677, 465, 48, self, 'next:')
         following.setEnabled_(shift_month(self.month, 1) <= editable_end(self.today).replace(day=1))
         view.addSubview_(following)
         records = self.store.records(self.month, shift_month(self.month, 1) - timedelta(days=1))
         details = self.store.record_details(self.month, shift_month(self.month, 1) - timedelta(days=1))
-        for col, name in enumerate(['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']):
+        for col, name in enumerate(['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']):
             view.addSubview_(label(name, 29 + col * 101, 437, 92))
-        weeks = calendar.Calendar(firstweekday=0).monthdatescalendar(
+        weeks = calendar.Calendar(firstweekday=6).monthdatescalendar(
             self.month.year, self.month.month
         )
         row_pitch = min(40, 155 // max(1, len(weeks) - 1))
@@ -470,7 +470,7 @@ class Controller(NSObject):
             summary.setAlignment_(A.NSTextAlignmentCenter)
             view.addSubview_(summary)
             summary_y -= 21
-        legend_y = summary_y - 8
+        legend_y = summary_y - 10
         legend_item(view, 'Office',            24, legend_y, STATUS_COLORS['on_day_office'])
         legend_item(view, 'Later office',     204, legend_y, STATUS_COLORS['later_office'])
         legend_item(view, 'Leave',            384, legend_y, STATUS_COLORS['leave'])

@@ -54,15 +54,28 @@ def validate_settings(settings):
     times = settings['reminder_times']
     if not isinstance(times, list) or not times:
         raise ValueError('Choose at least one reminder time.')
+    normalized_times = []
     for time in times:
-        parts = time.split(':') if isinstance(time, str) else []
-        if len(parts) != 2 or any(len(p) != 2 or not p.isdigit() for p in parts):
-            raise ValueError('Reminder times must use HH:MM.')
+        if not isinstance(time, str):
+            raise ValueError('Reminder times must use H:MM or HH:MM.')
+
+        parts = time.strip().split(':')
+        if (
+            len(parts) != 2
+            or len(parts[0]) not in (1, 2)
+            or len(parts[1]) != 2
+            or any(not p.isascii() or not p.isdigit() for p in parts)
+        ):
+            raise ValueError('Reminder times must use H:MM or HH:MM.')
+
         hour, minute = map(int, parts)
-        if hour not in range(24) or minute not in range(60):
+        if not 0 <= hour <= 23 or not 0 <= minute <= 59:
             raise ValueError('Reminder time is outside the clock range.')
+
+        normalized_times.append(f'{hour:02d}:{minute:02d}')
+    settings['reminder_times'] = sorted(set(normalized_times))
     if type(settings['_leave_counts_as_working_day']) is not bool:
-        raise ValueError('Hidden leave policy must be true or false.')
+        raise ValueError('Leave policy must be true or false.')
     ignored = settings['ignored_holidays']
     known = {key for key, _ in HOLIDAY_OPTIONS}
     if not isinstance(ignored, list) or any(not isinstance(key, str) or (key not in known and not key.startswith('library:')) for key in ignored):
