@@ -1,7 +1,6 @@
-"""Build a standalone office-day.app and DMG on macOS; does not install them."""
+"""Build a standalone Office Day.app and DMG on macOS; does not install them."""
 import argparse
 import importlib.util
-import json
 import os
 from pathlib import Path
 import platform
@@ -11,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 
+APP_NAME = 'Office Day'
 VERSION = '0.0.1'
 BUNDLE_ID = 'com.local.attendance'
 
@@ -34,7 +34,7 @@ if result and len(sys.argv) == 1:
     import AppKit as A
     A.NSApplication.sharedApplication()
     alert = A.NSAlert.alloc().init()
-    alert.setMessageText_('office-day could not start')
+    alert.setMessageText_('Office Day could not start')
     alert.setInformativeText_(f"See {logs / 'error.log'} for details.")
     alert.addButtonWithTitle_('OK')
     alert.runModal()
@@ -85,7 +85,7 @@ def main():
     package = project / 'attendance_app'
     required = ('__init__.py', '__main__.py', 'cli.py', 'core.py', 'ui.py', 'scheduling.py')
     if any(not (package / name).is_file() for name in required):
-        parser.error('Put this script in the attendance project root.')
+        parser.error('Put this script in the officeday project root.')
     # Fail early if the source scheduler has not been replaced.
     from attendance_app import scheduling
     if not hasattr(scheduling, 'reminder_command'):
@@ -105,7 +105,7 @@ def main():
         environment = dict(os.environ)
         environment['PYINSTALLER_STRICT_BUNDLE_CODESIGN_ERROR'] = '1'
         build = [sys.executable, '-m', 'PyInstaller', '--noconfirm', '--clean',
-                 '--onedir', '--windowed', '--name', 'office-day',
+                 '--onedir', '--windowed', '--name', APP_NAME,
                  '--osx-bundle-identifier', BUNDLE_ID, '--icon', icon,
                  '--distpath', output, '--workpath', staging / 'work',
                  '--specpath', staging, '--paths', staging / 'source',
@@ -117,11 +117,11 @@ def main():
             build.extend(['--codesign-identity', args.identity])
         build.append(entry)
         command(build, cwd=staging / 'source', env=environment)
-        app = output / 'office-day.app'
+        app = output / f'{APP_NAME}.app'
         plist_path = app / 'Contents' / 'Info.plist'
         with plist_path.open('rb') as stream:
             info = plistlib.load(stream)
-        info.update(CFBundleName='office-day', CFBundleDisplayName='office-day',
+        info.update(CFBundleName=APP_NAME, CFBundleDisplayName=APP_NAME,
                     CFBundleShortVersionString=VERSION, CFBundleVersion=VERSION,
                     LSUIElement=True, NSHighResolutionCapable=True)
         plist_path.write_bytes(plistlib.dumps(info))
@@ -130,20 +130,20 @@ def main():
             signing.extend(['--options', 'runtime', '--timestamp'])
         command(signing + [app])
         command(['/usr/bin/codesign', '--verify', '--deep', '--strict', app])
-        command([app / 'Contents' / 'MacOS' / 'office-day', 'report'], stdout=subprocess.DEVNULL,
+        command([app / 'Contents' / 'MacOS' / APP_NAME, 'report'], stdout=subprocess.DEVNULL,
                 env={**environment, 'HOME': str(staging / 'test-home')})
         # The report smoke test initializes only an isolated test user's database.
         native_arch = platform.machine()
         image = output / f'office-day-{VERSION}-{native_arch}.dmg'
         dmg_folder = staging / 'dmg'
         dmg_folder.mkdir()
-        command(['/usr/bin/ditto', app, dmg_folder / 'office-day.app'])
+        command(['/usr/bin/ditto', app, dmg_folder / f'{APP_NAME}.app'])
         (dmg_folder / 'Applications').symlink_to('/Applications', target_is_directory=True)
         (dmg_folder / 'Install.txt').write_text(
-            'Drag office-day.app to Applications, then launch it from there.\n'
+            'Drag Office Day.app to Applications, then launch it from there.\n'
             'Settings > Reminders > Save & enable installs your reminder schedule.\n'
             'Your attendance data is stored in your own Application Support folder.\n')
-        command(['/usr/bin/hdiutil', 'create', '-ov', '-volname', 'office-day',
+        command(['/usr/bin/hdiutil', 'create', '-ov', '-volname', APP_NAME,
                  '-srcfolder', dmg_folder, '-format', 'UDZO', image])
         if args.notary_profile:
             command(['/usr/bin/xcrun', 'notarytool', 'submit', image,
