@@ -108,27 +108,19 @@ def database(directory=DATA):
         with connection:
             connection.execute('''CREATE TABLE IF NOT EXISTS attendance (
                 date TEXT PRIMARY KEY NOT NULL,
-                status TEXT NOT NULL CHECK(status IN ('office','not_in_office','leave')),
+                status TEXT NOT NULL
+                    CHECK(status IN ('office','not_in_office','leave')),
                 updated_on TEXT
             )''')
-            columns = {row[1] for row in connection.execute('PRAGMA table_info(attendance)')}
-            if 'updated_on' not in columns:
-                connection.execute('ALTER TABLE attendance ADD COLUMN updated_on TEXT')
-            connection.execute('CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY NOT NULL,value TEXT NOT NULL)')
-            if not connection.execute('SELECT 1 FROM settings LIMIT 1').fetchone():
-                settings = _defaults()
-                legacy = directory / 'settings.json'
-                if legacy.exists():
-                    settings.update(json.loads(legacy.read_text()))
-                _write_settings(connection, settings)
-            # One-time migration: legacy No entries become unmarked; new widget
-            # No responses remain stored after this version has been installed.
-            settings = _read_settings(connection)
-            if settings.get('_calendar_model_version', 0) < 2:
-                connection.execute("DELETE FROM attendance WHERE status='not_in_office'")
-                settings['_leave_counts_as_working_day'] = False
-                settings['_calendar_model_version'] = 2
-                _write_settings(connection, settings)
+            connection.execute('''CREATE TABLE IF NOT EXISTS settings (
+                key TEXT PRIMARY KEY NOT NULL,
+                value TEXT NOT NULL
+            )''')
+            if not connection.execute(
+                'SELECT 1 FROM settings LIMIT 1'
+            ).fetchone():
+                _write_settings(connection, _defaults())
+
         path.chmod(0o600)
         with connection:
             yield connection
