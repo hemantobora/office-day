@@ -1,4 +1,4 @@
-"""attendance opens the dashboard; subcommands support local testing."""
+"""office-day opens the dashboard; subcommands support local testing."""
 import argparse
 from datetime import date, timedelta
 import json
@@ -28,7 +28,7 @@ def main():
         if args.command == 'install-command':
             folder = Path.home() / '.local' / 'bin'
             folder.mkdir(parents=True, exist_ok=True)
-            path = folder / 'attendance'
+            path = folder / 'office-day'
             python = str(Path(sys.executable).absolute())
             invocation = shlex.quote(python)
             if not getattr(sys, 'frozen', False):
@@ -71,6 +71,6 @@ def main():
             from .ui import run
             run(args.command or 'dashboard')
     except Exception as error:
-        print(f'Attendance: {error}', file=sys.stderr)
+        print(f'office-day: {error}', file=sys.stderr)
         return 1
     return 0

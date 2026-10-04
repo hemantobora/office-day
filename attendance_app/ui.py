@@ -44,12 +44,7 @@ class ReminderPanel(A.NSPanel):
         return False
 
 class DashboardWindow(A.NSWindow):
-    def sendEvent_(self, event):
-        if event.type() == A.NSEventTypeKeyDown and event.keyCode() == 53:
-            self.delegate().clearSelection_(None)
-            return
-
-        objc.super(DashboardWindow, self).sendEvent_(event)
+    pass
 
 def hex_color(value):
     value = value.lstrip('#')
@@ -61,6 +56,30 @@ def hex_color(value):
     )
 
 
+def office_day_icon(size=256):
+    """Original OD tile; no SF Symbol artwork is used as app identity."""
+    icon = A.NSImage.alloc().initWithSize_((size, size))
+    icon.lockFocus()
+    try:
+        A.NSColor.colorWithSRGBRed_green_blue_alpha_(0.12, 0.30, 0.58, 1.0).setFill()
+        A.NSBezierPath.bezierPathWithRoundedRect_xRadius_yRadius_(
+            ((size * 0.06, size * 0.06), (size * 0.88, size * 0.88)),
+            size * 0.20, size * 0.20).fill()
+        text = NSAttributedString.alloc().initWithString_attributes_('OD', {
+            A.NSFontAttributeName: A.NSFont.boldSystemFontOfSize_(size * 0.32),
+            A.NSForegroundColorAttributeName: A.NSColor.whiteColor(),
+        })
+        measured = text.size()
+        text.drawAtPoint_(((size - measured.width) / 2,
+                           (size - measured.height) / 2))
+        A.NSColor.colorWithSRGBRed_green_blue_alpha_(0.98, 0.64, 0.20, 1.0).setFill()
+        A.NSBezierPath.bezierPathWithOvalInRect_(
+            ((size * 0.73, size * 0.73), (size * 0.12, size * 0.12))).fill()
+    finally:
+        icon.unlockFocus()
+    return icon
+
+
 STATUS_COLORS = {
     'on_day_office': '#DCFCE7',
     'later_office': '#DBEAFE',
@@ -68,7 +87,6 @@ STATUS_COLORS = {
     'projected_office': '#FFEDD5',
     'projected_leave': '#EDE9FE',
 }
-SELECTION_COLOR = '#6D28D9'
 
 
 def attendance_fill(day, status, updated_on, today=None):
@@ -92,7 +110,7 @@ def report_value(report):
     return f"{report['average']:.2f} days/week ({report['percentage']:.1f}%)"
 
 
-def legend_item(view, title, x, y, fill=None, selected=False):
+def legend_item(view, title, x, y, fill=None):
     swatch = A.NSView.alloc().initWithFrame_(((x, y + 5), (12, 12)))
     swatch.setWantsLayer_(True)
     layer = swatch.layer()
@@ -104,14 +122,8 @@ def legend_item(view, title, x, y, fill=None, selected=False):
         else A.NSColor.controlBackgroundColor()
     )
     layer.setBackgroundColor_(background.CGColor())
-    layer.setBorderColor_(
-        (
-            hex_color(SELECTION_COLOR)
-            if selected
-            else A.NSColor.separatorColor()
-        ).CGColor()
-    )
-    layer.setBorderWidth_(2 if selected else 1)
+    layer.setBorderColor_(A.NSColor.separatorColor().CGColor())
+    layer.setBorderWidth_(1)
 
     view.addSubview_(swatch)
     caption = label(title, x + 22, y, 150, height=20, size=10)
@@ -185,7 +197,7 @@ class Controller(NSObject):
                                              ('No', 90, 70, 'no:'),
                                              ('Not yet', 164, 96, 'dismiss:')]:
             view.addSubview_(button(text, x, 30, button_width, self, action))
-        for text, x, action, hint in [('↗', 313, 'open:', 'Open attendance'),
+        for text, x, action, hint in [('↗', 313, 'open:', 'Open Office day planner'),
                                      ('×', 348, 'dismiss:', 'Dismiss until the next reminder')]:
             control = button(text, x, 75, 26, self, action, height=26)
             control.setBordered_(False)
@@ -222,7 +234,7 @@ class Controller(NSObject):
             return
         try:
             if date.today() != self.today:
-                raise ValueError('Date changed. Reopen Attendance before answering.')
+                raise ValueError('Date changed. Reopen office-day before answering.')
             self.store.set(self.today, status, self.settings)
             self.dismiss_(None)
         except Exception as error:
@@ -251,8 +263,8 @@ class Controller(NSObject):
         if self.window is None:
             style = A.NSWindowStyleMaskTitled | A.NSWindowStyleMaskClosable | A.NSWindowStyleMaskMiniaturizable
             self.window = DashboardWindow.alloc().initWithContentRect_styleMask_backing_defer_(
-                ((0, 0), (760, 700)), style, A.NSBackingStoreBuffered, False)
-            self.window.setTitle_('Attendance')
+                ((0, 0), (760, 600)), style, A.NSBackingStoreBuffered, False)
+            self.window.setTitle_('Office day planner')
             self.window.setReleasedWhenClosed_(False)
             self.window.setDelegate_(self)
             self.window.center()
@@ -270,25 +282,15 @@ class Controller(NSObject):
 
     def refreshDashboard_(self, timer):
         if self.window is not None and date.today() != self.today:
-            self.batch_status = self.status_values[self.status_picker.indexOfSelectedItem()]
             self.render_dashboard()
 
     @objc.python_method
     def render_dashboard(self):
         self.refresh_date()
-        if not hasattr(self, 'selected_dates'):
-            self.selected_dates = set()
-            self.batch_status = 'office'
-
-        self.selected_dates = {
-            day for day in self.selected_dates
-            if editable_start(self.today) <= day <= editable_end(self.today)
-            and working_day(day, self.settings)
-        }
         view = self.window.contentView()
         for child in list(view.subviews()):
             child.removeFromSuperview()
-        view.addSubview_(label('My attendance', 24, 651, 420, 30, 24))
+        view.addSubview_(label('Office day planner', 24, 651, 420, 30, 24))
         columns = [
             ('Period', 24, 165),
             ('Average / week · %', 195, 190),
@@ -377,7 +379,6 @@ class Controller(NSObject):
                     editable_start(self.today) <= day <= editable_end(self.today)
                     and working_day(day, self.settings)
                 )
-                selected = enabled and day in self.selected_dates
 
                 item = button(
                     text,
@@ -401,10 +402,7 @@ class Controller(NSObject):
 
                 background = attendance_fill(day, status, details.get(day, {}).get('updated_on'), self.today)
 
-                if selected:
-                    border = hex_color(SELECTION_COLOR)
-                    border_width = 2.0
-                elif enabled:
+                if enabled:
                     border = A.NSColor.separatorColor()
                     border_width = 1.0
                 else:
@@ -472,7 +470,6 @@ class Controller(NSObject):
             summary.setAlignment_(A.NSTextAlignmentCenter)
             view.addSubview_(summary)
             summary_y -= 21
-        count = len(self.selected_dates)
         legend_y = summary_y - 8
         legend_item(view, 'Office',            24, legend_y, STATUS_COLORS['on_day_office'])
         legend_item(view, 'Later office',     204, legend_y, STATUS_COLORS['later_office'])
@@ -480,32 +477,10 @@ class Controller(NSObject):
         legend_item(view, 'Unmarked',         564, legend_y)
         legend_item(view, 'Planned office',   24, legend_y - 22, STATUS_COLORS['projected_office'])
         legend_item(view, 'Planned leave',   204, legend_y - 22, STATUS_COLORS['projected_leave'])
-        legend_item(view, 'Selected',        384, legend_y - 22, selected=True)
-        view.addSubview_(label(f'{count} day(s) selected · purple border indicates selection',
-                              24, 94, 710))
-
-        self.status_picker = A.NSPopUpButton.alloc().initWithFrame_pullsDown_(
-            ((24, 59), (205, 32)), False
-        )
-        choices = [('Office', 'office'), ('Leave', 'leave')]
-        selection_records = (self.store.records(min(self.selected_dates), max(self.selected_dates))
-                             if self.selected_dates else {})
-        if any(selection_records.get(day) in ('office', 'leave') for day in self.selected_dates):
-            choices.append(('Unmark', 'unrecorded'))
-        self.status_picker.addItemsWithTitles_([title for title, _ in choices])
-        self.status_values = [value for _, value in choices]
-        if self.batch_status not in self.status_values:
-            self.batch_status = 'office' 
-        self.status_picker.selectItemAtIndex_(
-            self.status_values.index(self.batch_status)
-        )
-        self.status_picker.setEnabled_(count > 0)
-        view.addSubview_(self.status_picker)
-
-        item = button('Save selected days', 242, 59, 170, self, 'save:')
-        item.setEnabled_(count > 0)
-        view.addSubview_(item)
-        view.addSubview_(label(f'Editable: {editable_start(self.today)} through {editable_end(self.today)}. Unmarked working days count as zero.', 24, 20, 710, size=11))
+        # Match the 40-point reduction in window height.
+        for child in view.subviews():
+            frame = child.frame()
+            child.setFrameOrigin_((frame.origin.x, frame.origin.y - 100))
         credit = label(
             'Developed by: hemantobora@gmail.com',
             420, 4, 313, height=16, size=10,
@@ -514,20 +489,18 @@ class Controller(NSObject):
         credit.setTextColor_(A.NSColor.secondaryLabelColor())
         view.addSubview_(credit)
 
+
     def select_(self, sender):
-        day = date.fromordinal(sender.tag())
-
-        # Keep the chosen status when rebuilding the calendar.
-        self.batch_status = self.status_values[
-            self.status_picker.indexOfSelectedItem()
-        ]
-
-        if day in self.selected_dates:
-            self.selected_dates.remove(day)
-        else:
-            self.selected_dates.add(day)
-
-        self.render_dashboard()
+        try:
+            self.refresh_date()
+            day = date.fromordinal(sender.tag())
+            current = self.store.status(day)
+            next_status = {'office': 'leave', 'leave': 'unrecorded'}.get(current, 'office')
+            self.store.set(day, next_status, self.settings, today=self.today)
+            self.selected = day  # Default date in the Custom dates editor.
+            self.render_dashboard()
+        except Exception as error:
+            self.error(error)
 
     def previous_(self, sender):
         candidate = shift_month(self.month, -1)
@@ -541,24 +514,7 @@ class Controller(NSObject):
             self.month = candidate
             self.render_dashboard()
 
-    def save_(self, sender):
-        try:
-            self.refresh_date()
-            self.batch_status = self.status_values[
-                self.status_picker.indexOfSelectedItem()
-            ]
 
-            self.store.set_many(
-                self.selected_dates,
-                self.batch_status,
-                self.settings,
-                today=self.today,
-            )
-
-            self.selected_dates.clear()
-            self.render_dashboard()
-        except Exception as error:
-            self.error(error)
 
     def quarter_(self, sender):
         try:
@@ -578,9 +534,9 @@ class Controller(NSObject):
     def settings_(self, sender):
         alert = A.NSAlert.alloc().init()
         alert.setIcon_(A.NSApp().applicationIconImage())
-        alert.setMessageText_('Attendance settings')
-        alert.setInformativeText_('Preferences are saved locally in SQLite.')
-        for title in ['Reminders', 'Holidays & Leaves', 'Custom dates', 'Cancel']:
+        alert.setMessageText_('Office day planner settings')
+        alert.setInformativeText_('Preferences are saved locally.')
+        for title in ['Reminders', 'Holidays & Leaves', 'Custom dates', 'Clear attendance data…', 'Export attendance CSV…', 'Import attendance CSV…', 'Cancel']:
             alert.addButtonWithTitle_(title)
         result = alert.runModal()
         if result == A.NSAlertFirstButtonReturn:
@@ -589,17 +545,87 @@ class Controller(NSObject):
             self.holidays_(None)
         elif result == A.NSAlertThirdButtonReturn:
             self.customDates_(None)
+        elif result == A.NSAlertFirstButtonReturn + 3:
+            self.clearData_(None)
+        elif result == A.NSAlertFirstButtonReturn + 4:
+            self.exportData_(None)
+        elif result == A.NSAlertFirstButtonReturn + 5:
+            self.importData_(None)
+
+    def importData_(self, sender):
+        panel = A.NSOpenPanel.openPanel()
+        panel.setTitle_('Import attendance CSV')
+        panel.setAllowedFileTypes_(['csv'])
+        panel.setCanChooseFiles_(True)
+        panel.setCanChooseDirectories_(False)
+        panel.setAllowsMultipleSelection_(False)
+        if panel.runModal() != A.NSModalResponseOK:
+            return
+        confirm = A.NSAlert.alloc().init()
+        confirm.setIcon_(A.NSApp().applicationIconImage())
+        confirm.setMessageText_('Import attendance data?')
+        confirm.setInformativeText_(
+            'Matching dates will be replaced; other attendance and all settings '
+            'will be kept. Imported entries are recorded as edits made today, '
+            'so past Office entries will use the later-office color. '
+            'The whole file is validated before saving.'
+        )
+        confirm.addButtonWithTitle_('Cancel')
+        confirm.addButtonWithTitle_('Import')
+        if confirm.runModal() != A.NSAlertSecondButtonReturn:
+            return
+        try:
+            self.refresh_date()
+            count = self.store.import_csv(panel.URL().path(), today=self.today)
+            self.render_dashboard()
+            self.alert('Import complete', f'Imported {count} dates.')
+        except Exception as error:
+            self.error(error)
+
+    def exportData_(self, sender):
+        panel = A.NSSavePanel.savePanel()
+        panel.setTitle_('Export attendance CSV')
+        panel.setNameFieldStringValue_(f'office-day-{date.today().isoformat()}.csv')
+        panel.setAllowedFileTypes_(['csv'])
+        panel.setCanCreateDirectories_(True)
+        if panel.runModal() != A.NSModalResponseOK:
+            return
+        try:
+            count = self.store.export_csv(panel.URL().path())
+            self.alert('Export complete', f'Exported {count} dates to the CSV file.')
+        except Exception as error:
+            self.error(error)
+
+    def clearData_(self, sender):
+        confirm = A.NSAlert.alloc().init()
+        confirm.setIcon_(A.NSApp().applicationIconImage())
+        confirm.setMessageText_('Clear all attendance data?')
+        confirm.setInformativeText_(
+            'This permanently deletes recorded and planned Office, Leave, and '
+            'No answers, including attendance on custom dates. Settings, '
+            'reminder schedules, holiday preferences, and custom date notes '
+            'and working-day rules will be kept.'
+        )
+        confirm.addButtonWithTitle_('Cancel')
+        confirm.addButtonWithTitle_('Clear attendance data')
+        if confirm.runModal() != A.NSAlertSecondButtonReturn:
+            return
+        try:
+            self.store.clear_attendance()
+            self.render_dashboard()
+        except Exception as error:
+            self.error(error)
 
     def guide_(self, sender):
-        self.alert('Using Attendance',
+        self.alert('Using Office day planner',
             'RECORD AND PLAN\n'
-            'Select dates, choose Office or Leave, and save. Marked dates can be '
-            'unmarked. Escape clears selection. Future dates are editable through '
+            'Click a date to cycle Office → Leave → Unmarked → Office. Each click '
+            'saves immediately. Future dates are editable through '
             'the end of the current quarter. Unmarked working days count as zero.\n\n'
             'COLORS\n'
             'Green: Office recorded on or before its date. Light blue: later correction '
             'or backfill. Turquoise: Leave. Peach / lavender: planned Office / Leave. '
-            'Plans become actual on their date. Purple border: selection.\n\n'
+            'Plans become actual on their date.\n\n'
             'REPORTS\n'
             'Average = 5 × office days ÷ working days. Percentage = 100 × office '
             'days ÷ working days. Actual results use attendance through today and '
@@ -669,15 +695,13 @@ class Controller(NSObject):
         view.addSubview_(label('Existing', 0, 204, 90))
         saved = A.NSPopUpButton.alloc().initWithFrame_pullsDown_(((100, 198), (330, 32)), False)
         self.custom_keys = sorted(self.settings['custom_dates'])
-        saved.addItemsWithTitles_(['New / selected date'] + self.custom_keys)
+        saved.addItemsWithTitles_(['New / last clicked date'] + self.custom_keys)
         saved.setTarget_(self)
         saved.setAction_('customPick:')
         view.addSubview_(saved)
         view.addSubview_(label('Date', 0, 160, 90))
         date_field = A.NSTextField.alloc().initWithFrame_(((100, 157), (330, 26)))
         chosen = min(editable_end(self.today), max(retention_start(self.today), self.selected))
-        if self.selected_dates:
-            chosen = sorted(self.selected_dates)[0]
         date_field.setStringValue_(chosen.isoformat())
         view.addSubview_(date_field)
         view.addSubview_(label('Note', 0, 117, 90))
@@ -783,7 +807,7 @@ class Controller(NSObject):
 
     @objc.python_method
     def error(self, error):
-        self.alert('Attendance', str(error))
+        self.alert('Office day planner', str(error))
 
     def applicationShouldHandleReopen_hasVisibleWindows_(self, application, visible):
         self.show_dashboard()
@@ -806,15 +830,7 @@ class Controller(NSObject):
             except OSError:
                 return
 
-    def clearSelection_(self, sender):
-        if not getattr(self, 'selected_dates', None):
-            return
 
-        self.batch_status = self.status_values[
-            self.status_picker.indexOfSelectedItem()
-        ]
-        self.selected_dates.clear()
-        self.render_dashboard()
 
 
 def run(mode='dashboard'):
@@ -832,7 +848,7 @@ def run(mode='dashboard'):
                     return
                 except OSError:
                     time.sleep(0.1)
-            raise RuntimeError('Attendance is already starting. Try again in a moment.')
+            raise RuntimeError('office-day is already starting. Try again in a moment.')
         socket_path.unlink(missing_ok=True)
         server = socket.socket(socket.AF_UNIX)
         try:
@@ -840,30 +856,8 @@ def run(mode='dashboard'):
             socket_path.chmod(0o600)
             server.listen(4)
             app = A.NSApplication.sharedApplication()
-            symbol = A.NSImage.imageWithSystemSymbolName_accessibilityDescription_(
-                'building.2.fill', 'Attendance'
-            )
-
-            if symbol is not None:
-                icon = A.NSImage.alloc().initWithSize_((256, 256))
-                icon.lockFocus()
-                try:
-                    symbol.drawInRect_fromRect_operation_fraction_(
-                        ((28, 28), (200, 200)),
-                        ((0, 0), (0, 0)),
-                        A.NSCompositingOperationSourceOver,
-                        1.0,
-                    )
-                    A.NSColor.systemBlueColor().setFill()
-                    A.NSRectFillUsingOperation(
-                        ((0, 0), (256, 256)),
-                        A.NSCompositingOperationSourceIn,
-                    )
-                finally:
-                    icon.unlockFocus()
-
-                app.setApplicationIconImage_(icon)
-                app.dockTile().display()
+            app.setApplicationIconImage_(office_day_icon())
+            app.dockTile().display()
             app.setActivationPolicy_(
                 A.NSApplicationActivationPolicyRegular
                 if mode == 'dashboard'

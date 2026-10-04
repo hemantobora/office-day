@@ -2,6 +2,7 @@
 from contextlib import contextmanager
 from datetime import date, timedelta
 from functools import lru_cache
+import csv
 import json
 import re
 from pathlib import Path
@@ -234,6 +235,63 @@ class Store:
 
     def connection(self):
         return database(self.directory)
+
+    def clear_attendance(self):
+        """Clear actual and planned records without changing any settings."""
+        with self.connection() as connection:
+            connection.execute('DELETE FROM attendance')
+
+    def export_csv(self, path):
+        """Export saved attendance dates and statuses without changing data."""
+        with self.connection() as connection:
+            rows = connection.execute(
+                'SELECT date,status FROM attendance ORDER BY date'
+            ).fetchall()
+        with Path(path).open('w', newline='', encoding='utf-8-sig') as output:
+            writer = csv.writer(output)
+            writer.writerow(['date', 'status'])
+            writer.writerows(rows)
+        return len(rows)
+
+    def import_csv(self, path, today=None):
+        """Validate the complete CSV, then merge records in one transaction."""
+        today = today or date.today()
+        records = []
+        seen = set()
+        with Path(path).open('r', newline='', encoding='utf-8-sig') as source:
+            reader = csv.reader(source)
+            if next(reader, None) != ['date', 'status']:
+                raise ValueError('CSV must have exactly the header: date,status')
+            for line, row in enumerate(reader, 2):
+                if not row:
+                    continue
+                if len(row) != 2:
+                    raise ValueError(f'Row {line}: expected date and status.')
+                raw_day, status = (value.strip() for value in row)
+                try:
+                    day = date.fromisoformat(raw_day)
+                    if day.isoformat() != raw_day:
+                        raise ValueError()
+                except ValueError:
+                    raise ValueError(f'Row {line}: use a date in YYYY-MM-DD format.') from None
+                if day in seen:
+                    raise ValueError(f'Row {line}: duplicate date {day}.')
+                if status not in (*STATUSES, 'unrecorded'):
+                    raise ValueError(f'Row {line}: unknown status {status!r}.')
+                seen.add(day)
+                records.append((line, day, status))
+        with self.connection() as connection:
+            settings = _read_settings(connection)
+            for line, day, status in records:
+                if not editable_start(today) <= day <= editable_end(today):
+                    raise ValueError(f'Row {line}: {day} is outside retained history and the current quarter.')
+                if status == 'not_in_office' and day > today:
+                    raise ValueError(f'Row {line}: future dates cannot have a No reminder response.')
+                if status != 'unrecorded' and not working_day(day, settings):
+                    raise ValueError(f'Row {line}: {day} is a holiday or nonworking day. Configure Custom dates first if needed.')
+            for _, day, status in records:
+                _save_attendance(connection, [day], status, today)
+        return len(records)
 
     def prune(self, today):
         cutoff = retention_start(today).isoformat()

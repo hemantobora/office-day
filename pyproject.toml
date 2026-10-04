@@ -15,6 +15,7 @@ dependencies = [
 
 [project.scripts]
 attendance = "attendance_app.cli:main"
+office-day = "attendance_app.cli:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["attendance_app"]
