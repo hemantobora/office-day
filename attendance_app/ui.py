@@ -110,7 +110,7 @@ def report_value(report):
     return f"{report['average']:.2f} days/week ({report['percentage']:.1f}%)"
 
 
-def legend_item(view, title, x, y, fill=None):
+def legend_item(view, title, x, y, fill=None, custom=False):
     swatch = A.NSView.alloc().initWithFrame_(((x, y + 5), (12, 12)))
     swatch.setWantsLayer_(True)
     layer = swatch.layer()
@@ -121,9 +121,14 @@ def legend_item(view, title, x, y, fill=None):
         if fill
         else A.NSColor.controlBackgroundColor()
     )
+    border = (
+        A.NSColor.labelColor()
+        if custom
+        else A.NSColor.separatorColor()
+    )
     layer.setBackgroundColor_(background.CGColor())
-    layer.setBorderColor_(A.NSColor.separatorColor().CGColor())
-    layer.setBorderWidth_(1)
+    layer.setBorderColor_(border.CGColor())
+    layer.setBorderWidth_(2.0 if custom else 1.0)
 
     view.addSubview_(swatch)
     caption = label(title, x + 22, y, 150, height=20, size=10)
@@ -409,6 +414,10 @@ class Controller(NSObject):
                     border = A.NSColor.clearColor()
                     border_width = 0.0
 
+                if override:
+                    border = A.NSColor.labelColor()
+                    border_width = 2.0
+
                 layer.setBackgroundColor_(background.CGColor())
                 layer.setBorderColor_(border.CGColor())
                 layer.setBorderWidth_(border_width)
@@ -476,7 +485,8 @@ class Controller(NSObject):
         legend_item(view, 'Leave',            384, legend_y, STATUS_COLORS['leave'])
         legend_item(view, 'Unmarked',         564, legend_y)
         legend_item(view, 'Planned office',   24, legend_y - 22, STATUS_COLORS['projected_office'])
-        legend_item(view, 'Planned leave',   204, legend_y - 22, STATUS_COLORS['projected_leave'])
+        legend_item(view, 'Planned leave',    204, legend_y - 22, STATUS_COLORS['projected_leave'])
+        legend_item(view, 'Custom date',      384, legend_y - 22, custom=True,)
         # Match the 40-point reduction in window height.
         for child in view.subviews():
             frame = child.frame()
