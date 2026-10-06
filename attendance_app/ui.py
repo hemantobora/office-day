@@ -110,6 +110,30 @@ def report_value(report):
     return f"{report['average']:.2f} days/week ({report['percentage']:.1f}%)"
 
 
+def guidance_text(title, guidance):
+    if not guidance['working_days']:
+        return f'{title} · No working days'
+
+    parts = []
+    planned = guidance['planned_office_days']
+
+    for average, goal in guidance['goals'].items():
+        needed = goal['needed_from_actual']
+
+        if needed == 0:
+            text = 'reached'
+        else:
+            text = f'{needed} more needed'
+            if planned:
+                text += f' ({planned} already planned)'
+            if not goal['achievable']:
+                text += ' — not enough remaining working days'
+
+        parts.append(f'{average}/wk: {text}')
+
+    return f'{title} · ' + '  |  '.join(parts)
+
+
 def legend_item(view, title, x, y, fill=None, custom=False):
     swatch = A.NSView.alloc().initWithFrame_(((x, y + 5), (12, 12)))
     swatch.setWantsLayer_(True)
@@ -268,7 +292,7 @@ class Controller(NSObject):
         if self.window is None:
             style = A.NSWindowStyleMaskTitled | A.NSWindowStyleMaskClosable | A.NSWindowStyleMaskMiniaturizable
             self.window = DashboardWindow.alloc().initWithContentRect_styleMask_backing_defer_(
-                ((0, 0), (760, 600)), style, A.NSBackingStoreBuffered, False)
+                ((0, 0), (760, 642)), style, A.NSBackingStoreBuffered, False)
             self.window.setTitle_('Office day planner')
             self.window.setReleasedWhenClosed_(False)
             self.window.setDelegate_(self)
@@ -299,7 +323,7 @@ class Controller(NSObject):
         columns = [
             ('Period', 24, 165),
             ('Average / week · %', 195, 190),
-            ('Office days', 415, 130),
+            ('Credited days', 415, 130),
             ('Working days', 570, 160),
         ]
 
@@ -333,28 +357,28 @@ class Controller(NSObject):
 
             y -= 21
 
-        separator = A.NSBox.alloc().initWithFrame_(((24, 531), (712, 1)))
+        separator = A.NSBox.alloc().initWithFrame_(((24, 555), (712, 1)))
         separator.setBoxType_(A.NSBoxSeparator)
         view.addSubview_(separator)
-        view.addSubview_(label('Quarter report', 24, 495, 140))
-        self.quarters = A.NSPopUpButton.alloc().initWithFrame_pullsDown_(((157, 493), (180, 32)), False)
+        view.addSubview_(label('Quarter report', 24, 525, 140))
+        self.quarters = A.NSPopUpButton.alloc().initWithFrame_pullsDown_(((157, 518), (180, 32)), False)
         self.quarter_dates = [shift_quarter(quarter_start(self.today), -n) for n in range(5)]
         self.quarters.addItemsWithTitles_([f"Q{(d.month - 1)//3 + 1} {d.year}" for d in self.quarter_dates])
         view.addSubview_(self.quarters)
-        view.addSubview_(button('Show', 345, 493, 75, self, 'quarter:'))
+        view.addSubview_(button('Show', 345, 518, 75, self, 'quarter:'))
         view.addSubview_(button('Settings', 633, 644, 100, self, 'settings:'))
         view.addSubview_(button('Guide', 565, 644, 75, self, 'guide:'))
-        previous = button('‹', 24, 465, 48, self, 'previous:')
+        previous = button('‹', 24, 485, 48, self, 'previous:')
         previous.setEnabled_(shift_month(self.month, -1) >= retention_start(self.today))
         view.addSubview_(previous)
-        view.addSubview_(label(self.month.strftime('%B %Y'), 85, 468, 440, size=18))
-        following = button('›', 677, 465, 48, self, 'next:')
+        view.addSubview_(label(self.month.strftime('%B %Y'), 85, 488, 440, size=18))
+        following = button('›', 677, 485, 48, self, 'next:')
         following.setEnabled_(shift_month(self.month, 1) <= editable_end(self.today).replace(day=1))
         view.addSubview_(following)
         records = self.store.records(self.month, shift_month(self.month, 1) - timedelta(days=1))
         details = self.store.record_details(self.month, shift_month(self.month, 1) - timedelta(days=1))
         for col, name in enumerate(['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']):
-            view.addSubview_(label(name, 29 + col * 101, 437, 92))
+            view.addSubview_(label(name, 29 + col * 101, 457, 92))
         weeks = calendar.Calendar(firstweekday=6).monthdatescalendar(
             self.month.year, self.month.month
         )
@@ -366,9 +390,9 @@ class Controller(NSObject):
 
                 holiday = holiday_name(day, self.settings)
                 marker = {
-                    'office': 'Office',
-                    'leave': 'Leave',
-                }.get(records.get(day), '—')
+                    'office': '✅',
+                    'leave': '🧳',
+                }.get(records.get(day), '')
 
                 override = self.settings.get('custom_dates', {}).get(day.isoformat())
                 if override and not override['working']:
@@ -378,7 +402,7 @@ class Controller(NSObject):
                 elif not working_day(day, self.settings):
                     text = str(day.day)
                 else:
-                    text = f'{day.day} · {marker}'
+                    text = f'{day.day} · {marker}' if marker else str(day.day)
 
                 enabled = (
                     editable_start(self.today) <= day <= editable_end(self.today)
@@ -388,13 +412,14 @@ class Controller(NSObject):
                 item = button(
                     text,
                     24 + col * 101,
-                    394 - row * row_pitch,
+                    414 - row * row_pitch,
                     96,
                     self,
                     'select:',
                     day.toordinal(),
                     row_pitch - 3,
                 )
+                item.setTitle_('')
                 item.setEnabled_(enabled)
                 item.setBordered_(False)
                 item.setWantsLayer_(True)
@@ -440,18 +465,37 @@ class Controller(NSObject):
                         A.NSLineBreakByWordWrapping
                     )
 
-                item.setAttributedTitle_(
-                    NSAttributedString.alloc().initWithString_attributes_(
-                        text,
-                        {
-                            A.NSForegroundColorAttributeName: foreground,
-                            A.NSFontAttributeName: A.NSFont.systemFontOfSize_(
-                                10 if multiline else 12
-                            ),
-                        },
-                    )
-                )
+                frame = item.frame()
+                cell_height = frame.size.height
 
+                # Date number at the top left.
+                number = label(
+                    str(day.day),
+                    7, cell_height - 21, 28,
+                    height=17, size=12,
+                )
+                number.setTextColor_(foreground)
+                item.addSubview_(number)
+
+                # Attendance icon at the bottom right.
+                if marker:
+                    status_icon = label(
+                        marker,
+                        frame.size.width - 29, 4, 24,
+                        height=22, size=16,
+                    )
+                    item.addSubview_(status_icon)
+
+                if '\n' in text:
+                    description = label(
+                        text.split('\n', 1)[1],
+                        7, 3, frame.size.width - 14,
+                        height=max(16, cell_height - 25), size=9,
+                    )
+                    description.setTextColor_(foreground)
+                    description.cell().setWraps_(True)
+                    item.addSubview_(description)
+                    
                 if override and override.get('note'):
                     item.setToolTip_(override['note'])
 
@@ -470,14 +514,36 @@ class Controller(NSObject):
             self.settings, today=self.today, projected=True)
         if projected_quarter['has_future_working_days']:
             summaries.append((f'Q{(quarter.month - 1)//3 + 1} {quarter.year} projected', projected_quarter))
-        summary_y = 394 - (len(weeks) - 1) * row_pitch - 25
+        summary_y = 414 - (len(weeks) - 1) * row_pitch - 25
         for title, result in summaries:
             summary = label(
                 f"{title}: {report_value(result)}   ·   "
-                f"{result['office_days']} office / {result['working_days']} working days",
+                f"{result['office_days']} credited / {result['working_days']} working days",
                 24, summary_y, 710, height=17, size=12)
             summary.setAlignment_(A.NSTextAlignmentCenter)
             view.addSubview_(summary)
+            summary_y -= 21
+        guidance_periods = []
+        if month_end >= self.today:
+            guidance_periods.append((self.month.strftime('%B'), self.month, month_end))
+        current_quarter = quarter_start(self.today)
+        guidance_periods.append((
+            f'Q{(current_quarter.month - 1)//3 + 1} {current_quarter.year}',
+            current_quarter, shift_quarter(current_quarter, 1) - timedelta(days=1)))
+        for title, start, end in guidance_periods:
+            guidance = self.store.attendance_guidance(
+                start, end, self.settings, today=self.today)
+            caption = label(guidance_text(title, guidance),
+                            24, summary_y, 710, height=17, size=11)
+            caption.setAlignment_(A.NSTextAlignmentCenter)
+            caption.setToolTip_(
+                'More needed = additional attendance credit required after recorded attendance through today. '
+                'Already planned = credit from future Office dates and, when enabled, future Leave dates. '
+                'Planned credit is included in the more-needed number, not added on top. '
+                'Leave always stays in the working-day denominator. '
+                'Custom working/nonworking dates affect projected working days. '
+                'Availability includes today and keeps existing Leave plans unchanged.')
+            view.addSubview_(caption)
             summary_y -= 21
         legend_y = summary_y - 10
         legend_item(view, 'Office',            24, legend_y, STATUS_COLORS['on_day_office'])
@@ -486,11 +552,11 @@ class Controller(NSObject):
         legend_item(view, 'Unmarked',         564, legend_y)
         legend_item(view, 'Planned office',   24, legend_y - 22, STATUS_COLORS['projected_office'])
         legend_item(view, 'Planned leave',    204, legend_y - 22, STATUS_COLORS['projected_leave'])
-        legend_item(view, 'Custom date',      384, legend_y - 22, custom=True,)
-        # Match the 40-point reduction in window height.
+        legend_item(view, 'Custom label',      384, legend_y - 22, custom=True,)
+        # Keep room for the two guidance lines.
         for child in view.subviews():
             frame = child.frame()
-            child.setFrameOrigin_((frame.origin.x, frame.origin.y - 100))
+            child.setFrameOrigin_((frame.origin.x, frame.origin.y - 58))
         credit = label(
             'Developed by: hemantobora@gmail.com',
             420, 4, 313, height=16, size=10,
@@ -536,7 +602,7 @@ class Controller(NSObject):
             elif report['average'] is None:
                 text = 'No eligible working days; average is not applicable.'
             else:
-                text = f"{report_value(report)}\n{report['office_days']} office / {report['working_days']} working days\n{report['start']} through {report['end']}"
+                text = f"{report_value(report)}\n{report['office_days']} credited / {report['working_days']} working days\n{report['start']} through {report['end']}"
             self.alert('Quarter average', text)
         except Exception as error:
             self.error(error)
@@ -643,8 +709,10 @@ class Controller(NSObject):
             'Unmarked future dates are not assumed to be Office.\n\n'
             'HOLIDAYS & LEAVES\n'
             'Included holidays are nonworking. The leave checkbox decides whether '
-            'leave counts as working; unchecked excludes it. Future leave and custom '
-            'calendar overrides change projected denominators until their dates arrive.\n\n'
+            'leave receives office attendance credit; unchecked gives no credit. '
+            'Leave always stays in the working-day denominator. Future leave credit '
+            'affects projections until its date arrives. Future custom calendar '
+            'overrides affect projected denominators until their dates arrive.\n\n'
             'REMINDERS AND DATA\n'
             'Yes records Office. No saves an answer and stops further reminders '
             'that day, while appearing unmarked in the calendar. Not yet and dismiss '
@@ -676,11 +744,11 @@ class Controller(NSObject):
         view.addSubview_(separator)
         leaves = A.NSButton.alloc().initWithFrame_(((0, 40), (440, 25)))
         leaves.setButtonType_(A.NSButtonTypeSwitch)
-        leaves.setTitle_('Your leaves count as working days')
-        leaves.setState_(A.NSControlStateValueOn if self.settings['_leave_counts_as_working_day']
+        leaves.setTitle_('Count leave as office attendance')
+        leaves.setState_(A.NSControlStateValueOn if self.settings['leave_counts_as_office']
                          else A.NSControlStateValueOff)
         view.addSubview_(leaves)
-        view.addSubview_(label('Unchecked: leave is excluded. Future leave affects projections only.',
+        view.addSubview_(label('Unchecked: no office credit. Leave always counts as a working day.',
                               0, 10, 440, size=10))
         alert.setAccessoryView_(view)
         if alert.runModal() == A.NSAlertFirstButtonReturn:

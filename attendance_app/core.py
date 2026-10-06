@@ -40,7 +40,7 @@ HOLIDAY_NAMES = {
 DEFAULTS = {
     'working_weekdays': [0, 1, 2, 3, 4],
     'reminder_times': ['10:00', '15:00'],
-    '_leave_counts_as_working_day': False,
+    'leave_counts_as_office': False,
     'ignored_holidays': ['washington_birthday', 'columbus', 'veterans'],
     'custom_dates': {},
 }
@@ -74,8 +74,8 @@ def validate_settings(settings):
 
         normalized_times.append(f'{hour:02d}:{minute:02d}')
     settings['reminder_times'] = sorted(set(normalized_times))
-    if type(settings['_leave_counts_as_working_day']) is not bool:
-        raise ValueError('Leave policy must be true or false.')
+    if type(settings['leave_counts_as_office']) is not bool:
+        raise ValueError('Leave attendance credit must be true or false.')
     ignored = settings['ignored_holidays']
     known = {key for key, _ in HOLIDAY_OPTIONS}
     if not isinstance(ignored, list) or any(not isinstance(key, str) or (key not in known and not key.startswith('library:')) for key in ignored):
@@ -100,6 +100,8 @@ def _defaults():
 def _read_settings(connection):
     settings = _defaults()
     settings.update({key: json.loads(value) for key, value in connection.execute('SELECT key,value FROM settings')})
+    # The old setting controlled a different rule; do not reinterpret it.
+    settings.pop('_leave_counts_as_working_day', None)
     return validate_settings(settings)
 
 
@@ -355,11 +357,11 @@ class Store:
             _write_settings(connection, settings)
         # Historical facts remain; newly excluded dates stop contributing to reports.
 
-    def set_holiday_leave_policy(self, ignored, leave_counts_as_working):
+    def set_holiday_leave_policy(self, ignored, leave_counts_as_office):
         with self.connection() as connection:
             settings = _read_settings(connection)
             settings['ignored_holidays'] = sorted(set(ignored))
-            settings['_leave_counts_as_working_day'] = leave_counts_as_working
+            settings['leave_counts_as_office'] = leave_counts_as_office
             _write_settings(connection, settings)
 
     def set_custom_date(self, day, working, note, status=None, today=None):
@@ -399,9 +401,8 @@ class Store:
                 key: value for key, value in settings.get('custom_dates', {}).items()
                 if date.fromisoformat(key) <= today}}
         eligible = [day for day in days_between(start, end) if working_day(day, calendar_settings)]
-        if not settings['_leave_counts_as_working_day']:
-            eligible = [day for day in eligible if records.get(day) != 'leave']
-        office = sum(records.get(day) == 'office' for day in eligible)
+        credit_statuses = ('office', 'leave') if settings['leave_counts_as_office'] else ('office',)
+        office = sum(records.get(day) in credit_statuses for day in eligible)
         denominator = len(eligible)
         return {'start': start.isoformat(), 'end': end.isoformat(),
                 'has_data': any(working_day(day, calendar_settings) for day in records),
@@ -411,13 +412,47 @@ class Store:
                 'projected': projected,
                 'has_future_working_days': any(day > today for day in eligible)}
 
+    def attendance_guidance(self, start, end, settings, today=None):
+        """Planning guidance for fixed 3/4 averages; honor existing leave plans.
+
+        Leave always stays in the denominator; office credit is configurable.
+        Uses the projected denominator for both goals. Today is available if
+        not already recorded as Office. Existing Leave is not rescheduled.
+        """
+        today = today or date.today()
+        projected = self.report(start, end, settings, today=today, projected=True)
+        records = self.records(start, end)
+        eligible = [day for day in days_between(start, end)
+                    if working_day(day, settings)]
+        credit_statuses = ('office', 'leave') if settings['leave_counts_as_office'] else ('office',)
+        actual_office = sum(day <= today and records.get(day) in credit_statuses
+                            for day in eligible)
+        available = sum(day >= today and records.get(day) not in ('office', 'leave')
+                        for day in eligible)
+        denominator = projected['working_days']
+        goals = {}
+        for average in (3, 4):
+            # Exact integer ceiling avoids floating-point rounding at boundaries.
+            required = (average * denominator + 4) // 5
+            needed = max(0, required - actual_office)
+            beyond_plans = max(0, required - projected['office_days'])
+            goals[average] = {
+                'required_office_days': required,
+                'needed_from_actual': needed,
+                'beyond_plans': beyond_plans,
+                'achievable': beyond_plans <= available,
+            }
+        return {'working_days': denominator, 'actual_office_days': actual_office,
+                'planned_office_days': projected['office_days'] - actual_office,
+                'available_days': available, 'goals': goals}
+
     def summaries(self, settings, today=None):
         today = today or date.today()
         month_start = today.replace(day=1)
-        next_month = date(today.year + 1, 1, 1) if today.month == 12 else date(today.year, today.month + 1, 1)
+        #next_month = date(today.year + 1, 1, 1) if today.month == 12 else date(today.year, today.month + 1, 1)
         current = quarter_start(today)
         periods = {
-            'Current month': (month_start, next_month - timedelta(days=1)),
+            # 'Current month': (month_start, next_month - timedelta(days=1)),
             'Current quarter': (current, shift_quarter(current, 1) - timedelta(days=1)),
             'Year progress': (date(today.year, 1, 1), date(today.year, 12, 31)),
         }
