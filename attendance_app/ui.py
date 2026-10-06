@@ -159,6 +159,41 @@ def legend_item(view, title, x, y, fill=None, custom=False):
     caption.cell().setUsesSingleLineMode_(True)
     view.addSubview_(caption)
 
+def install_menu():
+    main = A.NSMenu.alloc().init()
+
+    app_item = A.NSMenuItem.alloc().initWithTitle_action_keyEquivalent_(
+        'Office Day', None, '',
+    )
+    app_menu = A.NSMenu.alloc().initWithTitle_('Office Day')
+    app_menu.addItemWithTitle_action_keyEquivalent_(
+        'Quit Office Day', 'terminate:', 'q',
+    )
+    app_item.setSubmenu_(app_menu)
+    main.addItem_(app_item)
+
+    edit_item = A.NSMenuItem.alloc().initWithTitle_action_keyEquivalent_(
+        'Edit', None, '',
+    )
+    edit_menu = A.NSMenu.alloc().initWithTitle_('Edit')
+
+    for title, action, key in [
+        ('Undo', 'undo:', 'z'),
+        ('Cut', 'cut:', 'x'),
+        ('Copy', 'copy:', 'c'),
+        ('Paste', 'paste:', 'v'),
+        ('Select All', 'selectAll:', 'a'),
+    ]:
+        item = edit_menu.addItemWithTitle_action_keyEquivalent_(
+            title, action, key,
+        )
+        item.setTarget_(None)
+        item.setKeyEquivalentModifierMask_(A.NSEventModifierFlagCommand)
+
+    edit_item.setSubmenu_(edit_menu)
+    main.addItem_(edit_item)
+    A.NSApp().setMainMenu_(main)
+
 class Controller(NSObject):
     def init(self):
         self = objc.super(Controller, self).init()
@@ -283,6 +318,7 @@ class Controller(NSObject):
     @objc.python_method
     def show_dashboard(self):
         app = A.NSApplication.sharedApplication()
+        install_menu()
         app.setActivationPolicy_(A.NSApplicationActivationPolicyRegular)
         self.refresh_date()
         if self.panel:
@@ -367,7 +403,10 @@ class Controller(NSObject):
         view.addSubview_(self.quarters)
         view.addSubview_(button('Show', 345, 518, 75, self, 'quarter:'))
         view.addSubview_(button('Settings', 633, 644, 100, self, 'settings:'))
-        view.addSubview_(button('Guide', 565, 644, 75, self, 'guide:'))
+        item = button('🧑‍💼', 530, 644, 44, self, 'assistant:')
+        item.setToolTip_('Personal assistant')
+        view.addSubview_(item)
+        view.addSubview_(button('Readme', 565, 644, 75, self, 'guide:'))
         previous = button('‹', 24, 485, 48, self, 'previous:')
         previous.setEnabled_(shift_month(self.month, -1) >= retention_start(self.today))
         view.addSubview_(previous)
@@ -558,7 +597,7 @@ class Controller(NSObject):
             frame = child.frame()
             child.setFrameOrigin_((frame.origin.x, frame.origin.y - 58))
         credit = label(
-            'Developed by: hemantobora@gmail.com',
+            'Developed by: hemanto_bora@comcast.com',
             420, 4, 313, height=16, size=10,
         )
         credit.setAlignment_(A.NSTextAlignmentRight)
@@ -607,26 +646,105 @@ class Controller(NSObject):
         except Exception as error:
             self.error(error)
 
+    def assistant_(self, sender):
+        from .assistant import configuration
+        from .assistant_ui import AssistantController, configure
+        if not configuration(self.store.directory).get('enabled'):
+            configure(self)
+            if not configuration(self.store.directory).get('enabled'):
+                return
+        if not hasattr(self, 'assistant_window'):
+            self.assistant_window = AssistantController.alloc().init().setup(self)
+        self.assistant_window.show()
+
     def settings_(self, sender):
-        alert = A.NSAlert.alloc().init()
-        alert.setIcon_(A.NSApp().applicationIconImage())
-        alert.setMessageText_('Office day planner settings')
-        alert.setInformativeText_('Preferences are saved locally.')
-        for title in ['Reminders', 'Holidays & Leaves', 'Custom dates', 'Clear attendance data…', 'Export attendance CSV…', 'Import attendance CSV…', 'Cancel']:
-            alert.addButtonWithTitle_(title)
-        result = alert.runModal()
-        if result == A.NSAlertFirstButtonReturn:
-            self.reminders_(None)
-        elif result == A.NSAlertSecondButtonReturn:
-            self.holidays_(None)
-        elif result == A.NSAlertThirdButtonReturn:
-            self.customDates_(None)
-        elif result == A.NSAlertFirstButtonReturn + 3:
-            self.clearData_(None)
-        elif result == A.NSAlertFirstButtonReturn + 4:
-            self.exportData_(None)
-        elif result == A.NSAlertFirstButtonReturn + 5:
-            self.importData_(None)
+        existing = getattr(self, 'settings_window', None)
+        if existing is not None:
+            existing.makeKeyAndOrderFront_(None)
+            A.NSApp().activateIgnoringOtherApps_(True)
+            return
+
+        style = (
+            A.NSWindowStyleMaskTitled
+            | A.NSWindowStyleMaskClosable
+        )
+        self.settings_window = (
+            A.NSWindow.alloc()
+            .initWithContentRect_styleMask_backing_defer_(
+                ((0, 0), (340, 390)),
+                style,
+                A.NSBackingStoreBuffered,
+                False,
+            )
+        )
+        window = self.settings_window
+        window.setTitle_('Office Day settings')
+        window.setReleasedWhenClosed_(False)
+        window.center()
+
+        view = window.contentView()
+        view.addSubview_(
+            label('Settings', 24, 344, 292, 28, 20)
+        )
+
+        actions = [
+            ('Reminders…', 0),
+            ('Holidays & Leaves…', 1),
+            ('Custom dates…', 2),
+            ('Assistant settings…', 3),
+            ('Export attendance CSV…', 4),
+            ('Import attendance CSV…', 5),
+        ]
+
+        y = 301
+        for title, tag in actions:
+            item = button(
+                title, 24, y, 292,
+                self, 'settingsAction:', tag, 40,
+            )
+            item.setBezelStyle_(A.NSBezelStyleRegularSquare)
+            item.setBezelColor_(A.NSColor.systemBlueColor())
+            view.addSubview_(item)
+            y -= 42
+
+        separator = A.NSBox.alloc().initWithFrame_(
+            ((24, 76), (292, 1))
+        )
+        separator.setBoxType_(A.NSBoxSeparator)
+        view.addSubview_(separator)
+
+        item = button(
+            'Clear attendance data…',
+            24, 25, 292,
+            self, 'settingsAction:', 6, 40,
+        )
+        item.setBezelStyle_(A.NSBezelStyleRegularSquare)
+        item.setBezelColor_(A.NSColor.systemRedColor())
+        view.addSubview_(item)
+
+        window.makeKeyAndOrderFront_(None)
+        A.NSApp().activateIgnoringOtherApps_(True)
+
+    def settingsAction_(self, sender):
+        index = sender.tag()
+
+        # Hide this window before showing the selected dialog.
+        self.settings_window.orderOut_(None)
+
+        if index == 3:
+            from .assistant_ui import configure
+            configure(self)
+            return
+
+        handlers = {
+            0: self.reminders_,
+            1: self.holidays_,
+            2: self.customDates_,
+            4: self.exportData_,
+            5: self.importData_,
+            6: self.clearData_,
+        }
+        handlers[index](sender)
 
     def importData_(self, sender):
         panel = A.NSOpenPanel.openPanel()
@@ -693,31 +811,117 @@ class Controller(NSObject):
             self.error(error)
 
     def guide_(self, sender):
-        self.alert('Using Office day planner',
-            'RECORD AND PLAN\n'
-            'Click a date to cycle Office → Leave → Unmarked → Office. Each click '
-            'saves immediately. Future dates are editable through '
-            'the end of the current quarter. Unmarked working days count as zero.\n\n'
-            'COLORS\n'
-            'Green: Office recorded on or before its date. Light blue: later correction '
-            'or backfill. Turquoise: Leave. Peach / lavender: planned Office / Leave. '
-            'Plans become actual on their date.\n\n'
-            'REPORTS\n'
-            'Average = 5 × office days ÷ working days. Percentage = 100 × office '
-            'days ÷ working days. Actual results use attendance through today and '
-            'the full period denominator. Projections include future plans. '
-            'Unmarked future dates are not assumed to be Office.\n\n'
-            'HOLIDAYS & LEAVES\n'
-            'Included holidays are nonworking. The leave checkbox decides whether '
-            'leave receives office attendance credit; unchecked gives no credit. '
-            'Leave always stays in the working-day denominator. Future leave credit '
-            'affects projections until its date arrives. Future custom calendar '
-            'overrides affect projected denominators until their dates arrive.\n\n'
-            'REMINDERS AND DATA\n'
-            'Yes records Office. No saves an answer and stops further reminders '
-            'that day, while appearing unmarked in the calendar. Not yet and dismiss '
-            'leave it unanswered. Settings and records stay locally in SQLite. '
-            'History is retained for the current quarter and four previous quarters.')
+        from .assistant_ui import styled_message
+        guide = """
+## Record and plan
+
+- Click a date to cycle through **Office → Leave → Unmarked**.
+- Each click saves immediately.
+- Plan future dates through the end of the current quarter.
+- Unmarked working days count as no office attendance.
+
+## Calendar colors
+
+- **Green:** Office recorded on or before that date.
+- **Light blue:** Office recorded or changed after that date.
+- **Turquoise:** Leave.
+- **Peach:** Planned Office.
+- **Lavender:** Planned Leave.
+
+Future plans become actual attendance when their date arrives.
+Dates with a custom rule have a darker border; hover to read the note.
+
+## Averages and progress
+
+Your average shows credited attendance days per five working days.
+The percentage shows credited attendance as a share of working days.
+
+Actual results include attendance through today and use the full
+month, quarter, or year’s working days. Projections include future
+plans. Unmarked future dates receive no attendance credit.
+
+The guidance shows how many additional credited days you need
+to reach an average of **3 or 4 days per week**. Existing plans
+appear in parentheses when available.
+
+## Holidays and leave
+
+Choose which holidays your workplace observes in **Holidays & Leaves**.
+
+Leave remains a working day for attendance calculations.
+The leave checkbox controls whether Leave counts toward office attendance:
+**unchecked gives no credit; checked gives office attendance credit**.
+
+Use **Custom dates** for exceptions such as snow days.
+Changing a date’s attendance mark preserves its custom working-day rule.
+
+## Reminders
+
+- **Yes:** Records Office.
+- **No:** Records your answer and stops reminders for that day.
+  The calendar still looks unmarked.
+- **Not yet** or **Dismiss:** Leaves the day unanswered,
+  allowing a later reminder.
+
+Dates already marked Office or Leave do not need another answer.
+
+## Personal assistant
+
+The assistant is optional. The planner works without it.
+
+Enable it in **Assistant settings** by providing your model,
+provider URL, and API key. You can also connect search or other
+services through the MCP connections field.
+
+Ask about reports, office-day plans, or leave.
+Suggested attendance changes are saved only after you review
+the preview and click **Apply**. External service calls ask
+for approval.
+
+Chat history lasts only for the current session.
+Relevant planner information is sent to your chosen provider
+when you use the assistant.
+
+## Your data
+
+Attendance and preferences are saved on this Mac.
+History covers the current quarter and four previous quarters.
+
+Use Settings to **export or import a CSV**.
+**Clear attendance data** removes attendance marks while keeping
+your preferences and custom calendar rules.
+"""
+
+        alert = A.NSAlert.alloc().init()
+        alert.setIcon_(A.NSApp().applicationIconImage())
+        alert.setMessageText_('Using Office Day')
+        alert.addButtonWithTitle_('Done')
+
+        scroll = A.NSScrollView.alloc().initWithFrame_(
+            ((0, 0), (540, 480))
+        )
+        scroll.setHasVerticalScroller_(True)
+        scroll.setHasHorizontalScroller_(False)
+
+        text = A.NSTextView.alloc().initWithFrame_(
+            ((0, 0), (520, 480))
+        )
+        text.setEditable_(False)
+        text.setSelectable_(True)
+        text.setVerticallyResizable_(True)
+        text.setHorizontallyResizable_(False)
+        text.setTextContainerInset_((10, 10))
+        text.textContainer().setContainerSize_(
+            (520, float('inf'))
+        )
+        text.textContainer().setWidthTracksTextView_(True)
+        text.textStorage().setAttributedString_(
+            styled_message('Guide', guide)
+        )
+
+        scroll.setDocumentView_(text)
+        alert.setAccessoryView_(scroll)
+        alert.runModal()
 
     def holidays_(self, sender):
         self.refresh_date()

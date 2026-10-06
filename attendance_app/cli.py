@@ -7,6 +7,10 @@ from pathlib import Path
 import shlex
 import sys
 
+import truststore
+
+truststore.inject_into_ssl()
+
 from .core import DATA, Store, load_settings, shift_quarter, working_day
 
 

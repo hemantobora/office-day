@@ -9,8 +9,14 @@ description = "Local macOS attendance widget and reports"
 requires-python = ">=3.11"
 dependencies = [
   "holidays>=0.80,<1",
+  "langgraph>=1,<2",
+  "langchain-openai>=1,<2",
+  "langchain-mcp-adapters>=0.3.2,<0.4",
+  "keyring>=25,<26",
   "pyobjc-framework-Cocoa>=11,<13; sys_platform == 'darwin'",
   "pyobjc-framework-quartz>=11,<13",
+  "truststore>=0.10.4",
+  "mcp[cli]>=1.24.0,<2",
 ]
 
 [project.scripts]

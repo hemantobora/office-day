@@ -83,7 +83,7 @@ def main():
         parser.error('Install the build tool: uv add --dev "pyinstaller>=6.17,<7"')
     project = Path(__file__).resolve().parent
     package = project / 'attendance_app'
-    required = ('__init__.py', '__main__.py', 'cli.py', 'core.py', 'ui.py', 'scheduling.py')
+    required = ('__init__.py', '__main__.py', 'cli.py', 'core.py', 'ui.py', 'scheduling.py', 'assistant.py', 'assistant_ui.py')
     if any(not (package / name).is_file() for name in required):
         parser.error('Put this script in the officeday project root.')
     # Fail early if the source scheduler has not been replaced.
@@ -110,6 +110,9 @@ def main():
                  '--distpath', output, '--workpath', staging / 'work',
                  '--specpath', staging, '--paths', staging / 'source',
                  '--collect-submodules', 'holidays']
+        for dependency in ('langgraph', 'langchain_openai', 'langchain_core',
+                           'langchain_mcp_adapters', 'mcp', 'keyring'):
+            build.extend(['--collect-all', dependency])
         for module in ('attendance_app.ui', 'attendance_app.scheduling',
                        'AppKit', 'Foundation', 'Quartz', 'PyObjCTools.AppHelper'):
             build.extend(['--hidden-import', module])
