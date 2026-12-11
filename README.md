@@ -1,35 +1,12 @@
 # Attendance — local macOS app
 
-This replaces the earlier Wi-Fi/Playwright project. Native AppKit widget and
-calendar dashboard; SQLite storage; no browser, network detection, model, or API key.
+Native AppKit widget and calendar dashboard; SQLite storage; no browser,
+network detection, model, or API key.
 Python 3.11+ and macOS are required for the UI. Xcode is not required.
 
-## Install in your existing attendance project
-
-Extract this archive and copy its contents into:
-
-`/Users/hbora921/Desktop/Workspace/personal/attendance`
-
-The archive root is `attendance/`; copy the contents rather than nesting another
-attendance folder. Replace pyproject.toml and README.md. The old browser files can
-remain, but are no longer used. Back up any changes you made to those files first.
-Do not copy a .venv from another machine.
-
-If you previously enabled the old browser job, disable it first:
+## Install
 
 ```bash
-launchctl bootout "gui/$(id -u)/com.hemanto.attendance"
-launchctl bootout "gui/$(id -u)/com.hemanto.mac-attendance"
-```
-
-A “service not found” message simply means that particular old job was not loaded.
-Remove its matching plist from ~/Library/LaunchAgents if it exists so it will not
-start on a future login.
-
-Then:
-
-```bash
-cd /Users/hbora921/Desktop/Workspace/personal/attendance
 uv sync
 uv run attendance
 ```
