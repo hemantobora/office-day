@@ -268,7 +268,15 @@ class Controller(NSObject):
             control.setFont_(A.NSFont.systemFontOfSize_(17))
             control.setToolTip_(hint)
             view.addSubview_(control)
-        report = self.store.summaries(self.settings, self.today)['Current month']
+        month_start = self.today.replace(day=1)
+        month_end = shift_month(month_start, 1) - timedelta(days=1)
+
+        report = self.store.report(
+            month_start,
+            month_end,
+            self.settings,
+            self.today,
+        )
         avg = report_value(report)
         caption = label('This month', 18, 5, 105, height=20, size=11)
         caption.setTextColor_(A.NSColor.secondaryLabelColor())
